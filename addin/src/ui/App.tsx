@@ -4,7 +4,7 @@ import { prefetchStatus, prefetchTargets, startConfirmations, startPrefetch, typ
 import {
   candidateKey, candidateLabel, citationKey, confirmationKey, curiaSearchUrl,
   autoSelectable, bodyProseLines, inlineFootnotesInBody, INLINE_NOTE_CEILING, INLINE_NOTE_FLOOR, INLINE_NOTE_SHAPE, needsReview, officialSourceUrl, parentheticalsInBody,
-  caseMismatchNote, documentTypeNote, ecliOfAnotherCaseNote, draftingNotes, excerptPassages, followingNote, numberMismatchNote, outstandingNote, repeatedNote, resolutionNote, sourceChanged, toReviewFootnotes, unlocatedNote, type NumberMismatch,
+  caseMismatchNote, documentDateNote, documentTypeNote, ecliNotFoundNote, ecliOfAnotherCaseNote, draftingNotes, excerptPassages, followingNote, numberMismatchNote, outstandingNote, repeatedNote, resolutionNote, sourceChanged, toReviewFootnotes, unlocatedNote, type NumberMismatch,
   unresolvedMessage, verificationNote, type ReviewFootnote,
 } from './citation-view';
 
@@ -21,6 +21,10 @@ type ReviewDocument = {
   /** The document's own case numbers, where the footnote's is not among them. */
   caseMismatch?: { cited: string; named: string[] };
   ecliOfAnotherCase?: { ecli: string; named: string[] };
+  /** The date a court document gives itself, held against the one the footnote wrote. */
+  documentDate?: string;
+  /** The footnote's ECLI, where EUR-Lex has nothing under it and the case number found this. */
+  ecliNotFound?: string;
   /** A Commission case number that is not the case the citation names, and the case shown instead where one is. */
   numberMismatch?: NumberMismatch;
   /** What a court document is by its own heading, where the citation called it something else. */
@@ -1487,6 +1491,8 @@ export default function App() {
               <DocumentTypeWarning document={document} citation={selected.citation} />
               {caseMismatchNote(document.caseMismatch, selected.citation.ecli) && <p className="source-warning" role="alert">{caseMismatchNote(document.caseMismatch, selected.citation.ecli)}</p>}
               {ecliOfAnotherCaseNote(document.ecliOfAnotherCase, selected.citation.caseNumber) && <p className="source-warning" role="alert">{ecliOfAnotherCaseNote(document.ecliOfAnotherCase, selected.citation.caseNumber)}</p>}
+              {[documentDateNote(selected.citation, document), ecliNotFoundNote(document.ecliNotFound, selected.citation.caseNumber)]
+                .filter(Boolean).map((note) => <p key={note} className="source-warning" role="alert">{note}</p>)}
               <SourceLanguageNote document={document} />
               <ExcerptScopeNote document={document} />
               <CitedScopeNotes document={document} citation={selected.citation} />

@@ -2023,3 +2023,26 @@ describe('a provision cited down to its point', () => {
     assert.deepEqual(found.map((citation) => [citation.locator?.start, citation.locator?.paragraph, citation.locator?.point]), [[101, 1, 'a'], [102, undefined, 'b']]);
   });
 });
+
+describe('the date a footnote gives a court document', () => {
+  const dates = (text: string) => detectCitations(text).filter((found) => found.source === 'curia').map((found) => found.statedDate);
+
+  test('is read where it stands before the identifier', () => {
+    assert.deepEqual(dates('Judgment of 26 January 2022, Intel v Commission, T-286/09, paragraph 100.'), ['2022-01-26']);
+    assert.deepEqual(dates('Arrêt du 1er août 2018, Alpha/Commission, T-1/16, point 3.'), ['2018-08-01']);
+    assert.deepEqual(dates('Judgment of 8 April 2014, Digital Rights Ireland, C-293/12 and C-594/12, EU:C:2014:238.'), ['2014-04-08']);
+  });
+
+  test('and never taken from another authority, or from a date that is not a decision\'s', () => {
+    assert.deepEqual(dates('Judgment of 3 May 2001, Alpha, C-1/99, and Beta, C-2/00.'), ['2001-05-03', undefined]);
+    assert.deepEqual(dates('Judgment of 3 May 2001, Alpha, C-1/99; Beta, C-2/00.'), ['2001-05-03', undefined]);
+    assert.deepEqual(dates('As the Commission said on 3 May 2001, see Alpha, C-1/99.'), [undefined]);
+  });
+
+  test('stays with the authority through a short form and an Ibid.', () => {
+    const notes = detectCitationsAcrossFootnotes([
+      'Judgment of 26 January 2022, Intel v Commission, T-286/09, paragraph 100.', 'Ibid., paragraph 101.', 'Intel v Commission, paragraph 102.',
+    ]);
+    assert.deepEqual(notes.map(([found]) => found.statedDate), ['2022-01-26', '2022-01-26', '2022-01-26']);
+  });
+});

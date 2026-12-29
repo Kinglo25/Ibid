@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCommissionCaseIndex, createEuSourceResolver, createApiHealthCheck, createMemoryDocumentStore, decisionTextKey, documentTypeOf, type EuLookup, type ResolverOptions } from '../src/index.ts';
+import { buildCommissionCaseIndex, createEuSourceResolver, createApiHealthCheck, createMemoryDocumentStore, decisionTextKey, documentDateOf, documentTypeOf, type EuLookup, type ResolverOptions } from '../src/index.ts';
 
 type Call = { url: string; init: RequestInit };
 
@@ -2820,6 +2820,17 @@ describe('an act\'s article, down to its point', () => {
     assert.equal(preview.locator, 'Article 5(2)(b)');
   });
 
+  test('one lettered point is never answered with another already asked for', async () => {
+    // The live server answered "Article 6(1)(f)" of the GDPR with point (a), labelled as
+    // cited, once anybody had asked it for (a): the preview key left the letter out.
+    const { resolver } = makeResolver({ fetcher: stubFetcher([act(), act()]).fetcher });
+    for (const [letter, text] of [['a', /^\(a\) process/], ['b', /^\(b\) combine/]] as const) {
+      const [preview] = await resolver.resolve(eurLexLookup({ value: 'Regulation (EU) 2022/1925', celex: '32022R1925', locator: { kind: 'article', start: 5, paragraph: 2, point: letter } }));
+      assert.match(preview.excerpt, text);
+      assert.equal(preview.locator, `Article 5(2)(${letter})`);
+    }
+  });
+
   test('a point keeps its own sub-points', async () => {
     const { resolver } = makeResolver({ fetcher: stubFetcher([html(`${article(6, `<p class="oj-normal">1. Processing shall be lawful where:</p>${point('a', 'consent;')}${point('b', 'necessary for:')}${point('i', 'a contract;')}${point('ii', 'a request;')}${point('c', 'a legal obligation;')}`)}`)]).fetcher });
     const [preview] = await resolver.resolve(eurLexLookup({ value: 'Regulation (EU) 2016/679', celex: '32016R0679', locator: { kind: 'article', start: 6, paragraph: 1, point: 'b' } }));
@@ -3281,5 +3292,37 @@ describe('a judgment whose English grounds are not numbered', () => {
     const [preview] = await resolver.resolve(lookup(99));
     assert.equal(preview.passage, 'opening');
     assert.equal(preview.language, 'en');
+  });
+});
+
+describe('what a reviewer needs to see that another document was meant', () => {
+  const judgment = '<p>JUDGMENT OF THE GENERAL COURT (Seventh Chamber, Extended Composition)</p><p>12 June 2014 (*1)</p><p>In Case T‑286/09,</p><p class="count" id="point100">100</p><p>The paragraph, on a decision of 13 May 2009.</p>';
+
+  test('the retrieved document\'s own date', async () => {
+    const { resolver } = makeResolver({ fetcher: stubFetcher([html(judgment)]).fetcher });
+    const [preview] = await resolver.resolve(curiaJudgmentLookup({ caseNumber: 'T-286/09', celex: '62009TJ0286' }));
+    assert.equal(preview.documentDate, '2014-06-12');
+  });
+
+  test('read from the heading in either language, or the metadata, and nowhere else', () => {
+    assert.equal(documentDateOf('<p>ARRÊT DU TRIBUNAL (cinquième chambre)</p><p>1er août 2018 (*)</p>'), '2018-08-01');
+    assert.equal(documentDateOf('<p>OPINION OF ADVOCATE GENERAL JÄÄSKINEN</p><p>delivered on 25 June 2013 (1)</p>'), '2013-06-25');
+    assert.equal(documentDateOf('<meta name="DC.description" content="Judgment of the Court (Sixth Chamber) of 23 April 1991.  -  Klaus H&ouml;fner">'), '1991-04-23');
+    assert.equal(documentDateOf(`<p>JUDGMENT OF THE COURT</p><p>${'Table of contents. '.repeat(20)}</p><p>By decision of 3 May 2001</p>`), undefined);
+    assert.equal(documentDateOf('<p>By decision of 3 May 2001, the Commission found</p>'), undefined);
+  });
+
+  test('that the ECLI was not found and the case number was used instead', async () => {
+    const { resolver } = makeResolver({ fetcher: stubFetcher([noSuchDocument('x'), html(judgment)]).fetcher });
+    const [preview] = await resolver.resolve(curiaJudgmentLookup({ caseNumber: 'T-286/09', celex: '62009TJ0286', ecli: 'ECLI:EU:T:2014:999' }));
+    assert.equal(preview.ecliNotFound, 'ECLI:EU:T:2014:999');
+  });
+
+  test('which is not said where the ECLI answered, or none was given', async () => {
+    for (const ecli of ['ECLI:EU:T:2014:547', undefined]) {
+      const { resolver } = makeResolver({ fetcher: stubFetcher([html(judgment)]).fetcher });
+      const [preview] = await resolver.resolve(curiaJudgmentLookup({ caseNumber: 'T-286/09', celex: '62009TJ0286', ecli }));
+      assert.equal(preview.ecliNotFound, undefined);
+    }
   });
 });

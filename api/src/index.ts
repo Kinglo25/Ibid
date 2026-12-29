@@ -210,6 +210,17 @@ export type SourcePreview = {
    * text under the wrong description, and the reviewer is told rather than left to find out.
    */
   documentType?: 'judgment' | 'opinion' | 'order';
+  /**
+   * The date the retrieved court document gives itself, as `YYYY-MM-DD`. One case number can
+   * carry two judgments, and the pane compares this with the date the footnote wrote — there,
+   * so that nothing more of the footnote has to be sent here. Absent where none is stated.
+   */
+  documentDate?: string;
+  /**
+   * The footnote's ECLI, where EUR-Lex holds nothing under it and the document shown was
+   * found by the case number instead.
+   */
+  ecliNotFound?: string;
 };
 
 export type ResolveOptions = {
@@ -995,6 +1006,30 @@ export function documentTypeOf(html: string): 'judgment' | 'opinion' | 'order' |
     .filter((heading): heading is { type: 'judgment' | 'opinion' | 'order'; at: number } => heading.at !== undefined)
     .sort((a, b) => a.at - b.at);
   return found[0]?.type;
+}
+
+const MONTH_NAMES = [
+  ['january', 'janvier'], ['february', 'février'], ['march', 'mars'], ['april', 'avril'], ['may', 'mai'], ['june', 'juin'],
+  ['july', 'juillet'], ['august', 'août'], ['september', 'septembre'], ['october', 'octobre'], ['november', 'novembre'], ['december', 'décembre'],
+];
+const WRITTEN_DATE = new RegExp(String.raw`\b(\d{1,2})(?:\s?er)?\s+(${MONTH_NAMES.flat().join('|')})\s+(\d{4})\b`, 'i');
+
+/**
+ * The date a court document gives itself: `JUDGMENT OF THE GENERAL COURT (Seventh Chamber,
+ * Extended Composition) 12 June 2014`, or the older renditions' `DC.description`, "Judgment of
+ * the Court of 13 February 1979." Only straight after the heading, so that a date from the
+ * grounds is never taken for it; where none stands there, nothing is said.
+ */
+export function documentDateOf(html: string): string | undefined {
+  const described = /<meta\s+name="DC\.description"\s+content="\s*((?:Judgment|Order|Opinion)\b[^"]{0,200})/i.exec(html.slice(0, 5_000));
+  const text = described ? decodeHtml(described[1]) : decodeHtml(html.slice(0, 200_000)).slice(0, 30_000);
+  const heading = described ? 0 : [OPINION_HEADING, ORDER_HEADING, JUDGMENT_HEADING]
+    .map((pattern) => headingAt(text, pattern)).filter((at): at is number => at !== undefined).sort((a, b) => a - b)[0];
+  if (heading === undefined) return undefined;
+  const date = WRITTEN_DATE.exec(text.slice(heading, heading + 200));
+  if (!date) return undefined;
+  const month = MONTH_NAMES.findIndex((names) => names.includes(date[2].toLowerCase())) + 1;
+  return `${date[3]}-${String(month).padStart(2, '0')}-${date[1].padStart(2, '0')}`;
 }
 
 /**
@@ -2037,11 +2072,13 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
    * times in a brief is retrieved once.
    */
   function previewKey(celex: string, lookup: EuLookup, source: SourcePreview['source']): string {
-    // The ECLI too, because it is retrieved first and can name a different document from the
-    // CELEX sent beside it: a judgment and the Opinion in the same case share `62021CJ0333`
-    // wherever a footnote calls the Opinion a judgment.
-    return [celex, lookup.ecli ?? '', source, lookup.locator?.kind ?? '', lookup.locator?.start ?? '',
-      lookup.locator?.paragraph ?? '', lookup.locator?.end ?? '', (lookup.paragraphs ?? []).join('.')].join(':');
+    // The whole lookup, not a list of its fields. A list has to be extended with every field
+    // that comes to matter, and it was not: the lettered point was added to the locator and
+    // not here, so once "Article 6(1)(a)" of the GDPR had been asked for, "Article 6(1)(f)"
+    // was answered with point (a), labelled as the passage cited — for every reviewer the
+    // server had, confirmed live on 29 December 2026. A spelling that differs without changing
+    // the answer costs one conditional request; a field left out costs a wrong passage.
+    return JSON.stringify([celex, source, lookup]);
   }
 
   function rememberPreview(key: string, preview: SourcePreview): void {
@@ -2060,6 +2097,9 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
     if (cached) return cached;
 
     let { html, language, verifiedAt, url } = await loadCellarDocument(celex, lookup.ecli, lookup.alternativeCelexes);
+    // Read here, before a French text or another case's document can take this one's place:
+    // the ECLI is always asked first, so an answer from any other address means it had none.
+    const ecliNotFound = lookup.ecli && url !== ecliUrl(lookup.ecli, cellarBaseUrl) ? lookup.ecli : undefined;
 
     // Judgments and legislative acts use different paragraph-numbering
     // markup (see sliceByHeadingAnchor), so they need different extraction —
@@ -2106,6 +2146,7 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
     // how a footnote calling an Opinion a judgment reaches the pane, now that the ECLI decides
     // which document is fetched. Titled as what it is, and the reviewer told.
     const retrieved = caseLaw ? documentTypeOf(html) : undefined;
+    const documentDate = caseLaw ? documentDateOf(html) : undefined;
     // A mistyped ECLI can be a valid one, another case's, and the ECLI is what was retrieved
     // by. The document says which case it is; where that is not the footnote's, the passage
     // on screen is from another case, and the reviewer is told so above it.
@@ -2118,6 +2159,7 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
           title: describeDocument(differs ? { ...lookup, documentType: differs } : lookup), ...caseLaw,
           ...(differs ? { documentType: differs } : {}), ...(caseMismatch ? { caseMismatch } : {}),
           ...(ecliOfAnotherCase ? { ecliOfAnotherCase } : {}),
+          ...(documentDate ? { documentDate } : {}), ...(ecliNotFound ? { ecliNotFound } : {}),
           url, source, locator: locatorLabel(lookup), language,
           // The grounds this document does not contain, on the service that has them. Only
           // here: everywhere else `url` already leads to the whole text, and a second link

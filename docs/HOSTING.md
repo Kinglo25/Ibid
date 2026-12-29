@@ -53,7 +53,9 @@ curl -s https://ibid.onrender.com/api/health
 ```
 
 `{"status":"ok","commit":"…"}` — Render sets `RENDER_GIT_COMMIT` itself, and any other host can
-set `IBID_COMMIT` at build time. Compare it with `git rev-parse HEAD`.
+set `IBID_COMMIT` at build time. Compare it with `git rev-parse HEAD`. A bare `{"status":"ok"}`
+from Render is a build from before the check was wired in: it existed and was tested for a while
+before `server.mjs`, the process Render runs, called it.
 
 Where they differ the deployment is behind, and a push is not what tells you: on 24 November
 2026 eleven commits sat on `master` while the service went on serving a build from before them,

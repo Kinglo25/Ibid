@@ -147,6 +147,13 @@ export type CitationMatch = {
    * used to infer one. Confirmation comes from the source lookup.
    */
   documentTypeStated?: boolean;
+  /**
+   * The date the footnote gives a court document, as `YYYY-MM-DD`: "Judgment of 26 January
+   * 2022, Intel v Commission, T-286/09". A case number can carry more than one judgment, and
+   * the date is then the drafter's only word on which. It never leaves the pane, which holds
+   * it against the date of the document retrieved.
+   */
+  statedDate?: string;
   locator?: CitationLocator;
   pinpoint?: Pinpoint;
   resolutionMethod?: ResolutionMethod;
@@ -270,8 +277,11 @@ const PINPOINT_RANGE = String.raw`(?:\s*(?:[–—‑-]|\bto\b|à)\s*\d+)?`;
  * 1398 et seq." was read as paragraph 189 alone, the list stopping at the first "et seq.",
  * and the pane put recital 189 on screen as the whole of what a footnote citing three
  * passages of Tata Steel/thyssenkrupp had cited.
+ *
+ * The German `f.` is here for the grammar alone. It means the one paragraph following, so
+ * "paras 173 f." is 173 and 174 and nothing is left open; see `expandPinpointList`.
  */
-const FOLLOWING_WORDS = String.raw`\s*(?:\bet\s+seqq?\b\.?|\bet\s+s(?:uiv)?\.|\bff\b\.?)`;
+const FOLLOWING_WORDS = String.raw`\s*(?:\bet\s+seqq?\b\.?|\bet\s+s(?:uiv)?\.|\bff\b\.?|\bf\.)`;
 const PINPOINT_FOLLOWING = `(?:${FOLLOWING_WORDS})?`;
 // ", and" as one joiner, not a comma followed by a word the list cannot read: US drafting
 // closes a list with a serial comma, and "paras 56, 78, and 88" was read as 56 and 78 — the
@@ -327,13 +337,17 @@ function expandPinpointList(list: string): Pinpoint {
   for (const item of list.matchAll(PINPOINT_LIST_ITEM)) {
     const from = Number(item[1]);
     const to = item[3] ? Number(item[3]) : from;
-    if (item[4]?.trim()) following.push(to);
+    const after = item[4]?.trim();
+    // Lower case only: "paragraph 12 F. Hoffmann-La Roche" is a party's initial.
+    const andTheNext = after === 'f.';
+    if (after && after.toLowerCase() !== 'f.') following.push(to);
     if (to < from || to - from > MAX_RANGE_SPAN) {
       paragraphs.push(from);
       if (item[3]) paragraphs.push(to);
       continue;
     }
     for (let paragraph = from; paragraph <= to; paragraph += 1) paragraphs.push(paragraph);
+    if (andTheNext) paragraphs.push(to + 1);
   }
   const pinpoint: Pinpoint = { paragraphs: [...new Set(paragraphs)] };
   if (following.length) pinpoint.following = [...new Set(following)];
@@ -1345,6 +1359,29 @@ function draftingProblems(before: string, ecli: string, caseNumber: string | und
   return problems;
 }
 
+/**
+ * The date written for a court document before its identifier. See `CitationMatch.statedDate`.
+ *
+ * The last date before it, held to what `draftingProblems` asks of one, and with no other
+ * case between: "Judgment of 3 May 2001, Alpha, C-1/99, and Beta, C-2/00" dates Alpha alone.
+ */
+function statedDateBefore(text: string, index: number, floor: number, group: readonly string[]): string | undefined {
+  const head = text.slice(Math.max(floor, index - 300), index);
+  const date = [...head.matchAll(DECISION_DATE)].at(-1);
+  if (!date || date[2].length !== 4 || !DECISION_WORD_BEFORE.test(head.slice(0, date.index))) return undefined;
+  const between = head.slice((date.index ?? 0) + date[0].length);
+  if (OTHER_AUTHORITY_BETWEEN.test(between)) return undefined;
+  const digits = (value: string) => /(\d{1,4}\/\d{2})(?!\d)/.exec(value)?.[1];
+  const own = new Set(group.map(digits));
+  if ([...between.matchAll(/\b\d{1,4}\/\d{2}(?!\d)/g)].some((number) => !own.has(number[0]))) return undefined;
+  const month = DECISION_MONTHS[date[0].split(/\s+/)[1].toLowerCase()];
+  const day = Number(date[1]);
+  if (!month || day < 1 || day > 31) return undefined;
+  return `${date[2]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+const optionalStatedDate = (date: string | undefined) => (date ? { statedDate: date } : {});
+
 export function detectCitations(text: string): CitationMatch[] {
   const matches: CitationMatch[] = [];
   const segments = citationSegments(text);
@@ -1523,6 +1560,7 @@ export function detectCitations(text: string): CitationMatch[] {
       ...(drafting.length ? { drafting } : {}),
       label: labelForDocumentType(documentType, 'CJEU judgment'), value: match[0].toUpperCase(), index, source: 'curia', ecli,
       caseNumber, caseName: caseNameBefore(text, index, segment.start), documentType, documentTypeStated: stated || undefined,
+      ...optionalStatedDate(statedDateBefore(text, index, segment.start, [...siblings, ...caseMatches.slice(lead).map((member) => member.caseNumber)])),
       celex: caseNumber ? celexForCase(caseNumber, { documentType, court: courtFromEcli(ecli) }) : undefined,
       alternativeCelexes: alternativesFor(caseNumber, { documentType, court: courtFromEcli(ecli) }), joinedCaseNumbers: siblingsOf(caseNumber),
       ...courtPinpointFor(index, index + match[0].length, caseNumber),
@@ -1553,7 +1591,8 @@ export function detectCitations(text: string): CitationMatch[] {
     add({
       label: labelForDocumentType(documentType, 'CJEU case number'), value: caseNumber, index, source: 'curia', caseNumber,
       caseName: caseNameBefore(text, index, segment.start) ?? caseNameAfter(text, index + match[0].length, segment.end),
-      documentType, documentTypeStated: stated || undefined, celex: celexForCase(caseNumber, { documentType }),
+      documentType, documentTypeStated: stated || undefined,
+      ...optionalStatedDate(statedDateBefore(text, index, segment.start, [caseNumber, ...(siblingsOf(caseNumber) ?? [])])), celex: celexForCase(caseNumber, { documentType }),
       alternativeCelexes: alternativesFor(caseNumber, { documentType }), joinedCaseNumbers: siblingsOf(caseNumber), ...courtPinpointFor(index, index + match[0].length, caseNumber),
     });
   }
@@ -1572,7 +1611,8 @@ export function detectCitations(text: string): CitationMatch[] {
     add({
       label: labelForDocumentType(documentType, 'CJEU case number'), value: caseNumber, index, source: 'curia', caseNumber,
       caseName: caseNameBefore(text, index, segment.start) ?? caseNameAfter(text, index + match[0].length, segment.end),
-      documentType, documentTypeStated: stated || undefined, celex: celexForCase(caseNumber, { documentType }),
+      documentType, documentTypeStated: stated || undefined,
+      ...optionalStatedDate(statedDateBefore(text, index, segment.start, [caseNumber, ...(siblingsOf(caseNumber) ?? [])])), celex: celexForCase(caseNumber, { documentType }),
       alternativeCelexes: alternativesFor(caseNumber, { documentType }), joinedCaseNumbers: siblingsOf(caseNumber), ...courtPinpointFor(index, index + match[0].length, caseNumber),
     });
   }
@@ -2088,7 +2128,7 @@ function citedWithinAnotherInstrument(text: string, citation: Pick<CitationMatch
   return INSTRUMENT_NOUN.test(before.slice(from));
 }
 
-type RegisteredCitation = Pick<CitationMatch, 'label' | 'source' | 'celex' | 'ecli' | 'caseNumber' | 'caseName' | 'documentType' | 'documentTypeStated'>;
+type RegisteredCitation = Pick<CitationMatch, 'label' | 'source' | 'celex' | 'ecli' | 'caseNumber' | 'caseName' | 'documentType' | 'documentTypeStated' | 'statedDate'>;
 
 type RegistryEntry = {
   key: string;
@@ -2195,6 +2235,7 @@ function mergeCitations(a: RegisteredCitation, b: RegisteredCitation): Registere
     caseNumber: a.caseNumber ?? b.caseNumber, caseName: a.caseName ?? b.caseName,
     documentType: a.documentType ?? b.documentType,
     documentTypeStated: a.documentTypeStated || b.documentTypeStated,
+    ...optionalStatedDate(a.statedDate ?? b.statedDate),
   };
 }
 
@@ -2203,6 +2244,7 @@ function toRegistered(citation: CitationMatch): RegisteredCitation {
     label: citation.label, source: citation.source, celex: citation.celex, ecli: citation.ecli,
     caseNumber: citation.caseNumber, caseName: citation.caseName,
     documentType: citation.documentType, documentTypeStated: citation.documentTypeStated,
+    ...optionalStatedDate(citation.statedDate),
   };
 }
 

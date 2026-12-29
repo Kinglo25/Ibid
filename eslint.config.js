@@ -8,7 +8,7 @@ import { baseRules, typescriptConfigs } from './eslint.config.base.js';
  * the wrong globals.
  */
 export default [
-  { ignores: ['**/dist/**', '**/node_modules/**', 'addin/**', 'api/**', 'shared/**', 'samples/**'] },
+  { ignores: ['.claude/worktrees/**', '**/dist/**', '**/node_modules/**', 'addin/**', 'api/**', 'shared/**', 'samples/**'] },
   ...typescriptConfigs,
   {
     files: ['**/*.js', '**/*.mjs'],

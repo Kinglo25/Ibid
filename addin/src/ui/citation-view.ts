@@ -588,6 +588,44 @@ export function ecliOfAnotherCaseNote(mismatch: { ecli: string; named: string[] 
   return `The footnote's ECLI (${mismatch.ecli.replace(/^ECLI:/, '')}) is that of ${named}. The passage shown is from ${caseNumber ? `Case ${caseNumber}` : 'the case'}, which the footnote names by its number and its name — correct the ECLI.`;
 }
 
+/** "2022-01-26" as a reader writes it: "26 January 2022". */
+function writtenDate(iso: string): string {
+  const [year, month, day] = iso.split('-').map(Number);
+  return `${day} ${MONTHS[month - 1]} ${year}`;
+}
+
+/**
+ * Says that the court document shown is not of the date the citation gives.
+ *
+ * A case sent back after an appeal is decided again under its number, so "Judgment of 26
+ * January 2022, Intel v Commission, T-286/09" opened the judgment of 12 June 2014, the one the
+ * Court of Justice had set aside, with nothing to say so. Silent where the footnote's date
+ * already contradicts its own ECLI, which `draftingNotes` reports, and where the document is
+ * another case's, whose date is bound to differ.
+ */
+export function documentDateNote(
+  citation: Pick<CitationContext, 'statedDate' | 'drafting' | 'ecli'>,
+  document: { documentDate?: string; caseMismatch?: unknown },
+): string | undefined {
+  const { statedDate } = citation;
+  if (!statedDate || !document.documentDate || statedDate === document.documentDate || document.caseMismatch) return undefined;
+  if (citation.drafting?.some((problem) => problem.kind === 'date')) return undefined;
+  const dates = `This is cited with the date ${writtenDate(statedDate)}, but the document shown is dated ${writtenDate(document.documentDate)}`;
+  return citation.ecli
+    ? `${dates} — check the date and the ECLI.`
+    : `${dates}. A case can be decided more than once under one number — check that this is the decision cited.`;
+}
+
+/**
+ * Says that the footnote's ECLI led nowhere, and the document was found by its case number.
+ * Illumina cited as EU:C:2024:667 showed the right judgment, which is :677, and the reviewer
+ * was never told that the identifier in the footnote does not exist.
+ */
+export function ecliNotFoundNote(ecli: string | undefined, caseNumber?: string): string | undefined {
+  if (!ecli) return undefined;
+  return `EUR-Lex holds no document under the footnote's ECLI (${ecli.replace(/^ECLI:/, '')}). What is shown was found by the case number${caseNumber ? `, ${caseNumber}` : ''} — check the ECLI.`;
+}
+
 export type NumberMismatch = { cited: string; citedTitle?: string; name: string; caseNumber?: string };
 
 /**

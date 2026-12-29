@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { pipeline } from 'node:stream/promises';
-import { createCommissionCaseIndexLoader, createEuSourceResolver, createFileDocumentStore, createStaticFiles, defaultCacheDirectory, parseLookup } from './dist/index.js';
+import { createApiHealthCheck, createCommissionCaseIndexLoader, createEuSourceResolver, createFileDocumentStore, createStaticFiles, defaultCacheDirectory, parseLookup } from './dist/index.js';
 
 const eurLexHeaders = {};
 if (process.env.IBID_EURLEX_API_KEY) eurLexHeaders['X-API-Key'] = process.env.IBID_EURLEX_API_KEY;
@@ -80,8 +80,28 @@ const port = Number(process.env.IBID_API_PORT ?? process.env.PORT ?? 4000);
 const bindHost = process.env.IBID_BIND_HOST ?? '127.0.0.1';
 const allowedOrigin = process.env.IBID_ALLOWED_ORIGIN ?? 'https://localhost:3000';
 
-const server = http.createServer(async (request, response) => {
-  const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+/**
+ * Nothing a request does may end the process. The handler is asynchronous, so anything it
+ * throws is an unhandled rejection, and Node exits on one: `GET //`, or a `Host` that is not a
+ * host name, stopped the service for everybody until it was started again.
+ */
+const server = http.createServer((request, response) => {
+  answer(request, response).catch((error) => {
+    console.error('Ibid API could not answer a request:', error);
+    if (response.headersSent) return response.destroy();
+    response.statusCode = 500;
+    response.end();
+  });
+});
+
+async function answer(request, response) {
+  // Only the path and the query are read, so the base is fixed rather than the caller's `Host`.
+  const target = request.url?.startsWith('/') ? `http://localhost${request.url}` : request.url ?? '/';
+  if (!URL.canParse(target)) {
+    response.statusCode = 400;
+    return response.end();
+  }
+  const url = new URL(target);
 
   /**
    * The pane always calls `/api/...`. Behind Caddy that prefix is stripped before it
@@ -102,7 +122,7 @@ const server = http.createServer(async (request, response) => {
   };
 
   if (isApi) {
-    if (route === '/health') return json(200, { status: 'ok' });
+    if (route === '/health') return json(200, createApiHealthCheck());
     // A lookup that is not JSON, or is JSON `null`, is the caller's mistake rather than a
     // failed official source, so it is a 400 like any other malformed lookup — not a 502.
     let lookup;
@@ -143,7 +163,7 @@ const server = http.createServer(async (request, response) => {
   }
 
   return json(404, { error: 'Not found' });
-});
+}
 
 server.once('error', (error) => {
   if (error.code === 'EADDRINUSE') {

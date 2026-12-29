@@ -59,7 +59,7 @@ npm run verify   # lint → test type-check → tests → build
 ```
 
 - `npm run lint` passes with no errors or warnings across all three workspaces.
-- `npm run test` passes: 925 tests (424 detection and resolution, 331 resolver, document store and contract, 170 task pane — three of those skip where their sample document is not in the checkout). Note the pre-existing intermittent hang in `addin/test/App.test.tsx` recorded under "Known issue" below — re-run if a verify stalls.
+- `npm run test` passes: 952 tests (438 detection and resolution, 341 resolver, document store, contract and the server process, 173 task pane — three of those skip where their sample document is not in the checkout). Note the pre-existing intermittent hang in `addin/test/App.test.tsx` recorded under "Known issue" below — re-run if a verify stalls.
 - `npm run answer-key` passes: six documents against their answer keys, 753 citations read by hand — the 2026 draft merger guidelines (624), and the replies to the Article 102 and merger-guidelines consultations from Allen & Overy, Linklaters, Vogel & Vogel (in French), the City of London Law Society and Freshfields (129 between them). One citation at a wrong document, which the note itself reads that way and which the known list quotes and explains; 4 at a wrong pinpoint, each reading so in the .docx itself. Every other gap is listed with its reason in `scripts/answer-keys/<name>.known.json`, and reading those lists is most of what these documents have to say. Outside `verify`: it needs the documents, which are not in the repository — `npm run samples` fetches five of the six.
 - `npm run corpus` passes: 58 documents, all read, 6,599 notes and 4,218 parentheses in the running text, 3,533 citations, 562 identifiers checked against CELLAR, 3 disagreements between a citation's own ECLI and the identifier derived from its case number — all three the document's own error, each checked by hand against the footnote and against the live document and written down in `scripts/corpus-known.json` (24 November 2026). Outside `verify`: it needs the network and takes about twenty minutes.
 - `npm run word-check` passes: the .docx reader and real Word agree on all 1,991 footnotes of the Intel decision, and on every other sample. Outside `verify`: it needs Word on Windows.
@@ -1792,6 +1792,29 @@ text as well as the notes (`proseFromCellar`), CURIA's provisional-edition rendi
 is the only one a new opinion has, and the CURIA renditions it had skipped as wrapper pages
 (Akzo Nobel, and 2026 judgments whose only note is their language).
 
+### Before the review of 29 December 2026
+
+A review of the whole tree with nothing in particular reported. Each of these was reproduced
+before it was changed, the retrieval ones against the live service through `api/server.mjs`.
+
+- **A lettered point was answered with another one.** Once anybody had asked the server for
+  "Article 6(1)(a)" of the GDPR, "Article 6(1)(f)" came back as point (a), `passage: 'cited'`,
+  under the label Article 6(1)(a). `previewKey` listed the fields that change an excerpt, and
+  `locator.point` had been added to the lookup and not to the list. The key is now the whole
+  lookup. The suite missed it because every test of a lettered point used a new resolver.
+- **One malformed request stopped the service.** `GET //`, or a `Host` that is not a host name,
+  threw in `server.mjs`'s asynchronous handler, and Node exits on an unhandled rejection.
+- **A judgment of another date than the one cited.** The footnote's date is `statedDate` on the
+  citation, the document's is `documentDate` on the preview, and the pane compares them, so
+  nothing more crosses the wire. Over the corpus: 1,203 dates read, none of a year its ECLI
+  contradicts without `drafting` saying so; 371 could be held against a cached judgment, and
+  all 371 agree. A date written after the identifier ("(Jan. 26, 2022)") is not read.
+- **An ECLI that EUR-Lex does not hold** is named (`ecliNotFound`) where the case number found
+  the document instead.
+- **The German `f.`** is the paragraph and the one following: "paras 173 f." is 173 and 174.
+  `Rn.` and `Rz.`, which German drafting writes before it, are still not read as pinpoints.
+- `eslint .` read the checkouts under `.claude/worktrees/` and failed `npm run verify` on them.
+
 ### Known issue: in desktop Word only a highlighted selection reaches the pane
 
 Reported from a real sideloaded build on 2026-11-25: putting the caret on a citation, or
@@ -1975,8 +1998,8 @@ Then sideload `addin/manifest.xml` in Word and open the sample document. Select 
 7. ~~Verify the served language rather than assuming it.~~ **Done** — see "Reading the language off the document" below.
 8. ~~Clean up the legislation title heuristic.~~ **Done, and it was not cosmetic** — see "The title line, and the letters underneath it" below.
 9. **Read a notice, a set of guidelines or a communication cited by its Official Journal reference.** The largest single gap the answer keys show, and it is one gap seen from two sides: the instrument is never reported, and every short form the document then uses for it ("the Guidance", "HMG", "the Market Definition Notice") has nothing to resolve against and is offered to the reviewer as unresolved — 19 of the City of London Law Society's outcomes alone. A notice is cited by where it was published and by no number of its own, and its CELEX cannot be derived from that: `52004XC0205(02)` carries a sequence number nothing in the citation states. CELLAR answers by the reference itself, which is what makes this tractable. Worked out once already on the `local-detection-line` branch, with `oj`/`ojDate` on the citation, a fetch by reference, and a check against the date the footnote gives; that branch is not mergeable as a whole (see below) but this is the part worth lifting out of it.
-10. **Tell the reviewer when a judgment's own date does not match the judgment retrieved.** `Judgment of 26 January 2022, Intel v Commission, T-286/09, paragraph 100` opens paragraph 100 of the judgment of 12 June 2014 — the one the Court of Justice set aside — with no warning, because the case number alone derives it and the citation carries no ECLI. Written `T-286/09 RENV` it correctly derives `62009TJ0286(01)` and the 2022 paragraph. The footnote's own date is right there and is not used, while the retrieved document's heading states its date; comparing the two is the same move already made for Commission decisions, which are narrowed by the date the footnote gives. The same exposure applies to any case decided more than once under one number — BRT I and BRT II are both case 127/73.
-11. **Say when the ECLI the footnote quoted was not found and the document came from the case number instead.** Retrieval asks by the ECLI first and falls back to the derived CELEX, which is right, but silent. A reply to the merger-guidelines consultation cites Illumina as `ECLI:EU:C:2024:667` where the judgment is `:677`; the right judgment is shown, reached by the case number, and the reviewer is never told that the identifier they wrote does not exist. No extra request is needed — the resolver already knows it fell back.
+10. ~~Tell the reviewer when a judgment's own date does not match the judgment retrieved.~~ **Done** — see "Before the review of 29 December 2026" above. The document is still the one the case number derives; choosing the other judgment by its date is not attempted.
+11. ~~Say when the ECLI the footnote quoted was not found and the document came from the case number instead.~~ **Done**, same section.
 
 ### The parked detection line, and why it was not merged
 

@@ -45,3 +45,6 @@ samples/ibid-demo-docx/*
 # Public documents fetched to test against (consultation responses and the like): re-fetchable,
 # and kept out of the repository for the same reason as the samples below. See scripts/README.md.
 .samples-cache/
+
+# Checkouts of other branches a session works in, not part of this one.
+.claude/worktrees/
