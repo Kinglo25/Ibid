@@ -285,8 +285,13 @@ export function resolutionNote(citation: CitationContext): string {
   // "Intel v Commission, cited in footnote 15" where footnote 15 cites something else: the
   // name still says which case, and the cross-reference is the drafter's to fix.
   const citedIn = citation.citedIn;
-  return citedIn && !citedIn.agrees
-    ? `${how} It says it was cited in footnote ${citedIn.footnote}, which does not cite this authority — check that cross-reference.`
+  if (citedIn && !citedIn.agrees) {
+    return `${how} It says it was cited in footnote ${citedIn.footnote}, which does not cite this authority — check that cross-reference.`;
+  }
+  // "Ibid. at 12": the document is the one meant, and what is shown is its beginning. Without a
+  // word about it, that reads as the reference having named no passage at all.
+  return citation.backReference?.unreadPinpoint
+    ? `${how} It is followed by a number Ibid could not read as a paragraph or an article, so the passage it cites is not shown.`
     : how;
 }
 
@@ -559,10 +564,25 @@ export function draftingNotes(citation: Pick<CitationContext, 'drafting'>): stri
     const ecli = problem.ecli.replace(/^ECLI:/, '');
     const year = /:(\d{4}):/.exec(ecli)?.[1];
     return problem.kind === 'date'
-      ? `The footnote dates this ${problem.written}, but its ECLI (${ecli}) is of ${year} — check the date.`
+      // Either can be the mistake: "Opinion of 9 December 2021, C-377/20, EU:C:2024:726" has the date right.
+      ? `The footnote dates this ${problem.written}, but its ECLI (${ecli}) is of ${year} — check the date and the ECLI.`
       : `The footnote gives case number ${problem.written}, ${problem.written.startsWith('C') ? 'a Court of Justice number' : 'a General Court number'}, but its ECLI (${ecli}) is the ${ecli.startsWith('EU:T') ? 'General Court' : 'Court of Justice'}'s — check the case number.`;
   });
 }
+
+const bareEcli = (ecli: string) => ecli.replace(/^ECLI:/i, '');
+
+/**
+ * Whether the footnote itself writes the ECLI its citation carries. One it does not write was
+ * given for the same case in another footnote, and a note that called it this footnote's would
+ * send the reviewer to correct a citation that is right.
+ */
+const writesItsEcli = (citation: Pick<CitationContext, 'value' | 'ecli'>) =>
+  citation.ecli !== undefined && bareEcli(citation.value) === bareEcli(citation.ecli);
+
+const ELSEWHERE = 'given for this case elsewhere in your document';
+
+const casesNamed = (numbers: string[]) => (numbers.length === 1 ? `Case ${numbers[0]}` : `Cases ${listed(numbers)}`);
 
 /**
  * Says that the court document retrieved is of another case than the footnote names.
@@ -570,22 +590,25 @@ export function draftingNotes(citation: Pick<CitationContext, 'drafting'>): stri
  * The ECLI is what a court document is retrieved by, and a mistyped ECLI can be a valid one —
  * another case's. The document states its own case number, and where that is not the
  * footnote's, the passage on screen is from a different case: the reviewer is told so first.
+ * `ecli` is given only where it is the footnote's own and led to the document.
  */
 export function caseMismatchNote(mismatch: { cited: string; named: string[] } | undefined, ecli?: string): string | undefined {
   if (!mismatch) return undefined;
-  const named = mismatch.named.length === 1 ? `Case ${mismatch.named[0]}` : `Cases ${listed(mismatch.named)}`;
-  return `The footnote gives case number ${mismatch.cited}, but the document ${ecli ? `its ECLI (${ecli.replace(/^ECLI:/, '')})` : 'retrieved'} names is ${named}. The passage shown is from that case — check the ECLI and the case number.`;
+  const document = ecli ? `the document its ECLI (${bareEcli(ecli)}) names is` : 'the document retrieved is of';
+  return `The footnote gives case number ${mismatch.cited}, but ${document} ${casesNamed(mismatch.named)}. The passage shown is from that case — check the ECLI and the case number.`;
 }
 
 /**
- * Says that the footnote's ECLI is another case's, and that the passage shown is from the case
+ * Says that the citation's ECLI is another case's, and that the passage shown is from the case
  * its number and name agree on. The one error in "C-78/08 to C-80/08 Paint Graphos
  * ECLI:EU:C:2009:417" is the ECLI, and the reviewer is told which to correct.
  */
-export function ecliOfAnotherCaseNote(mismatch: { ecli: string; named: string[] } | undefined, caseNumber?: string): string | undefined {
+export function ecliOfAnotherCaseNote(mismatch: { ecli: string; named: string[] } | undefined, caseNumber?: string, elsewhere = false): string | undefined {
   if (!mismatch) return undefined;
-  const named = mismatch.named.length === 1 ? `Case ${mismatch.named[0]}` : `Cases ${listed(mismatch.named)}`;
-  return `The footnote's ECLI (${mismatch.ecli.replace(/^ECLI:/, '')}) is that of ${named}. The passage shown is from ${caseNumber ? `Case ${caseNumber}` : 'the case'}, which the footnote names by its number and its name — correct the ECLI.`;
+  const shown = `The passage shown is from ${caseNumber ? `Case ${caseNumber}` : 'the case'}`;
+  return elsewhere
+    ? `The ECLI ${ELSEWHERE} (${bareEcli(mismatch.ecli)}) is that of ${casesNamed(mismatch.named)}. ${shown} — correct the ECLI there.`
+    : `The footnote's ECLI (${bareEcli(mismatch.ecli)}) is that of ${casesNamed(mismatch.named)}. ${shown}, which the footnote names by its number and its name — correct the ECLI.`;
 }
 
 /** "2022-01-26" as a reader writes it: "26 January 2022". */
@@ -594,36 +617,81 @@ function writtenDate(iso: string): string {
   return `${day} ${MONTHS[month - 1]} ${year}`;
 }
 
+/** What the resolver says of how a court document was found, as far as the notes below turn on it. */
+type CourtDocumentFacts = {
+  documentDate?: string;
+  caseMismatch?: { cited: string; named: string[] };
+  ecliOfAnotherCase?: { ecli: string; named: string[] };
+  ecliNotFound?: string;
+  ecliUnread?: string;
+};
+
 /**
  * Says that the court document shown is not of the date the citation gives.
  *
  * A case sent back after an appeal is decided again under its number, so "Judgment of 26
  * January 2022, Intel v Commission, T-286/09" opened the judgment of 12 June 2014, the one the
- * Court of Justice had set aside, with nothing to say so. Silent where the footnote's date
- * already contradicts its own ECLI, which `draftingNotes` reports, and where the document is
- * another case's, whose date is bound to differ.
+ * Court of Justice had set aside, with nothing to say so. Silent where the document is another
+ * case's, whose date is bound to differ, and where the date already contradicts the ECLI that
+ * led to the document, which `draftingNotes` reports. Only where it did lead there: "Opinion of
+ * 9 December 2021, C-377/20, EU:C:2024:726" gives another case's ECLI, the judgment of 2022 was
+ * shown under the case number, and its date was the only sign that it is not what was cited.
  */
 export function documentDateNote(
-  citation: Pick<CitationContext, 'statedDate' | 'drafting' | 'ecli'>,
-  document: { documentDate?: string; caseMismatch?: unknown },
+  citation: Pick<CitationContext, 'value' | 'statedDate' | 'drafting' | 'ecli' | 'resolutionMethod'>,
+  document: Pick<CourtDocumentFacts, 'documentDate' | 'ecliNotFound' | 'ecliUnread' | 'ecliOfAnotherCase'> & { caseMismatch?: unknown },
 ): string | undefined {
   const { statedDate } = citation;
   if (!statedDate || !document.documentDate || statedDate === document.documentDate || document.caseMismatch) return undefined;
-  if (citation.drafting?.some((problem) => problem.kind === 'date')) return undefined;
-  const dates = `This is cited with the date ${writtenDate(statedDate)}, but the document shown is dated ${writtenDate(document.documentDate)}`;
-  return citation.ecli
+  const ecliLedHere = !document.ecliNotFound && !document.ecliUnread && !document.ecliOfAnotherCase;
+  if (ecliLedHere && citation.drafting?.some((problem) => problem.kind === 'date')) return undefined;
+  // A short form carries the date the document last gave the decision, and may write none itself.
+  const cited = citation.resolutionMethod ? 'Your document gives this decision the date' : 'This is cited with the date';
+  const dates = `${cited} ${writtenDate(statedDate)}, but the document shown is dated ${writtenDate(document.documentDate)}`;
+  return ecliLedHere && writesItsEcli(citation)
     ? `${dates} — check the date and the ECLI.`
     : `${dates}. A case can be decided more than once under one number — check that this is the decision cited.`;
 }
 
 /**
- * Says that the footnote's ECLI led nowhere, and the document was found by its case number.
+ * Says that the citation's ECLI led to no text, and the document was found by its case number.
  * Illumina cited as EU:C:2024:667 showed the right judgment, which is :677, and the reviewer
  * was never told that the identifier in the footnote does not exist.
+ *
+ * What is shown under the number can be another decision in the case, so that is what the
+ * reviewer is asked to check. It is not said where the document is another case's: the ECLI's
+ * court letter led to that one, not the number, and `caseMismatchNote` says what it is.
  */
-export function ecliNotFoundNote(ecli: string | undefined, caseNumber?: string): string | undefined {
+export function ecliNotFoundNote(
+  citation: Pick<CitationContext, 'value' | 'ecli' | 'caseNumber'>,
+  document: Pick<CourtDocumentFacts, 'ecliNotFound' | 'ecliUnread' | 'caseMismatch'>,
+): string | undefined {
+  const ecli = document.ecliNotFound ?? document.ecliUnread;
   if (!ecli) return undefined;
-  return `EUR-Lex holds no document under the footnote's ECLI (${ecli.replace(/^ECLI:/, '')}). What is shown was found by the case number${caseNumber ? `, ${caseNumber}` : ''} — check the ECLI.`;
+  const named = `${writesItsEcli(citation) ? "the footnote's ECLI" : `the ECLI ${ELSEWHERE}`} (${bareEcli(ecli)})`;
+  const said = document.ecliNotFound
+    ? `EUR-Lex holds no document under ${named}: it may be mistyped, or the decision unpublished.`
+    : `EUR-Lex has no English or French text to show under ${named}.`;
+  if (document.caseMismatch) return said;
+  return `${said} What is shown was found by the case number${citation.caseNumber ? `, ${citation.caseNumber}` : ''} — check that it is the decision cited.`;
+}
+
+/**
+ * Everything the reviewer is told about a court document that is not what the citation says,
+ * in the order it matters: another case's, another date, an ECLI that led nowhere.
+ */
+export function courtDocumentNotes(
+  citation: Pick<CitationContext, 'value' | 'ecli' | 'caseNumber' | 'statedDate' | 'drafting' | 'resolutionMethod'>,
+  document: CourtDocumentFacts,
+): string[] {
+  const itsEcli = writesItsEcli(citation);
+  const ledHere = itsEcli && !document.ecliNotFound && !document.ecliUnread;
+  return [
+    caseMismatchNote(document.caseMismatch, ledHere ? citation.ecli : undefined),
+    ecliOfAnotherCaseNote(document.ecliOfAnotherCase, citation.caseNumber, !itsEcli),
+    documentDateNote(citation, document),
+    ecliNotFoundNote(citation, document),
+  ].filter((note): note is string => note !== undefined);
 }
 
 export type NumberMismatch = { cited: string; citedTitle?: string; name: string; caseNumber?: string };

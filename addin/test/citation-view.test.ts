@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { detectCitationsAcrossFootnotes, getCitationContextsForFootnotes, type CitationContext } from '../../shared/src/index.ts';
-import { autoSelectable, bodyProseLines, candidateKey, candidateLabel, caseMismatchNote, confirmationKey, documentDateNote, ecliNotFoundNote, ecliOfAnotherCaseNote, documentTypeNote, draftingNotes, excerptPassages, followingNote, inlineFootnotesInBody, needsReview, numberMismatchNote, officialSourceUrl, outstandingNote, parentheticalsInBody, repeatedNote, resolutionNote, sourceChanged, toReviewFootnotes, unlocatedNote, unresolvedMessage, verificationNote } from '../src/ui/citation-view.ts';
+import { autoSelectable, bodyProseLines, candidateKey, candidateLabel, caseMismatchNote, confirmationKey, courtDocumentNotes, documentDateNote, ecliNotFoundNote, ecliOfAnotherCaseNote, documentTypeNote, draftingNotes, excerptPassages, followingNote, inlineFootnotesInBody, needsReview, numberMismatchNote, officialSourceUrl, outstandingNote, parentheticalsInBody, repeatedNote, resolutionNote, sourceChanged, toReviewFootnotes, unlocatedNote, unresolvedMessage, verificationNote } from '../src/ui/citation-view.ts';
 
 const context = (footnotes: string[], index: number): CitationContext[] => getCitationContextsForFootnotes(footnotes)[index];
 const one = (footnotes: string[], index: number): CitationContext => {
@@ -99,6 +99,13 @@ describe('what the reviewer is told about a resolution', () => {
     assert.equal(resolutionNote({ ...backReference, resolutionMethod: 'user_confirmed' }), 'Confirmed by you for this reference.');
     const name = one(['Case C-362/14 Schrems, para. 94.', 'Schrems, para. 94.'], 1);
     assert.equal(resolutionNote({ ...name, resolutionMethod: 'user_confirmed' }), 'Confirmed by you for this document.');
+  });
+
+  test('says that a pinpoint was not read, where the document is shown from its beginning', () => {
+    // "Ibid. at 12" showed the paragraph of the footnote before it. Now it shows none, and says so.
+    assert.equal(resolutionNote(one([LEAD, 'Ibid. at 12.'], 1)),
+      'Read as the authority cited immediately before it, in footnote 1. It is followed by a number Ibid could not read as a paragraph or an article, so the passage it cites is not shown.');
+    assert.doesNotMatch(resolutionNote(one([LEAD, 'Ibid.'], 1)), /could not read/, 'a bare Ibid. repeats the passage');
   });
 
   test('a citation that states its own identifier claims no inference', () => {
@@ -479,7 +486,7 @@ describe('what a footnote contradicts about its own ECLI, said to the reviewer',
       { kind: 'date', written: '22 June 2002', ecli: 'ECLI:EU:T:2022:386' },
       { kind: 'court', written: 'C-584/19 P', ecli: 'ECLI:EU:T:2022:386' },
     ] }), [
-      'The footnote dates this 22 June 2002, but its ECLI (EU:T:2022:386) is of 2022 — check the date.',
+      'The footnote dates this 22 June 2002, but its ECLI (EU:T:2022:386) is of 2022 — check the date and the ECLI.',
       "The footnote gives case number C-584/19 P, a Court of Justice number, but its ECLI (EU:T:2022:386) is the General Court's — check the case number.",
     ]);
     assert.deepEqual(draftingNotes({}), []);
@@ -510,6 +517,9 @@ describe('a court document of another case than the footnote names', () => {
     assert.equal(caseMismatchNote({ cited: 'C-413/14 P', named: ['C-999/15 P'] }, 'ECLI:EU:C:2017:623'),
       'The footnote gives case number C-413/14 P, but the document its ECLI (EU:C:2017:623) names is Case C-999/15 P. The passage shown is from that case — check the ECLI and the case number.');
     assert.equal(caseMismatchNote(undefined), undefined);
+    // The ECLI led nowhere and the document came by another address: nothing is said of the ECLI here.
+    assert.equal(caseMismatchNote({ cited: 'C-301/04 P', named: ['T-301/04'] }),
+      'The footnote gives case number C-301/04 P, but the document retrieved is of Case T-301/04. The passage shown is from that case — check the ECLI and the case number.');
   });
 
   test('says which to correct, where the ECLI is the one mistake', () => {
@@ -523,22 +533,77 @@ describe('a court document reached by a case number that carries more than one',
   const shown = { documentDate: '2014-06-12' };
 
   test('is said to be of another date than the one cited', () => {
-    assert.equal(documentDateNote({ statedDate: '2022-01-26' }, shown),
+    assert.equal(documentDateNote({ value: 'T-286/09', statedDate: '2022-01-26' }, shown),
       'This is cited with the date 26 January 2022, but the document shown is dated 12 June 2014. A case can be decided more than once under one number — check that this is the decision cited.');
-    assert.match(documentDateNote({ statedDate: '2014-06-13', ecli: 'ECLI:EU:T:2014:547' }, shown) ?? '', /check the date and the ECLI\.$/);
+    assert.match(documentDateNote({ value: 'EU:T:2014:547', statedDate: '2014-06-13', ecli: 'ECLI:EU:T:2014:547' }, shown) ?? '', /check the date and the ECLI\.$/);
+  });
+
+  test('without blaming an ECLI the footnote does not give', () => {
+    // The ECLI was taken from another footnote, which cited the judgment of 2014 under the number.
+    assert.match(documentDateNote({ value: 'T-286/09', statedDate: '2022-01-26', ecli: 'ECLI:EU:T:2014:547' }, shown) ?? '',
+      /A case can be decided more than once under one number — check that this is the decision cited\.$/);
+    // Or it is the footnote's own, and is not what led to the document shown.
+    assert.match(documentDateNote({ value: 'EU:T:2014:999', statedDate: '2022-01-26', ecli: 'ECLI:EU:T:2014:999' }, { ...shown, ecliNotFound: 'ECLI:EU:T:2014:999' }) ?? '',
+      /check that this is the decision cited\.$/);
+  });
+
+  test('also where the date contradicts an ECLI that led nowhere, or to another case', () => {
+    // "Opinion of 9 December 2021, C-377/20, EU:C:2024:726": the ECLI is another case's, the
+    // judgment of 2022 was shown under the number, and the one sign of it was kept back.
+    const citation = { value: 'EU:C:2024:726', ecli: 'ECLI:EU:C:2024:726', statedDate: '2021-12-09', drafting: [{ kind: 'date' as const, written: '9 December 2021', ecli: 'ECLI:EU:C:2024:726' }] };
+    const judgment = { documentDate: '2022-05-12' };
+    const said = 'This is cited with the date 9 December 2021, but the document shown is dated 12 May 2022. A case can be decided more than once under one number — check that this is the decision cited.';
+    assert.equal(documentDateNote(citation, { ...judgment, ecliOfAnotherCase: { ecli: 'ECLI:EU:C:2024:726', named: ['C-48/22 P'] } }), said);
+    assert.equal(documentDateNote(citation, { ...judgment, ecliNotFound: 'ECLI:EU:C:2024:726' }), said);
+    assert.equal(documentDateNote(citation, { ...judgment, ecliUnread: 'ECLI:EU:C:2024:726' }), said);
+    assert.equal(documentDateNote(citation, judgment), undefined, 'the ECLI led here, and the drafting note says the date disagrees with it');
   });
 
   test('is not remarked on where the dates agree, one is missing, or it is already said', () => {
-    assert.equal(documentDateNote({ statedDate: '2014-06-12' }, shown), undefined);
-    assert.equal(documentDateNote({}, shown), undefined);
-    assert.equal(documentDateNote({ statedDate: '2014-06-12' }, {}), undefined);
-    assert.equal(documentDateNote({ statedDate: '2022-01-26' }, { ...shown, caseMismatch: { cited: 'a', named: ['b'] } }), undefined);
-    assert.equal(documentDateNote({ statedDate: '2022-01-26', drafting: [{ kind: 'date', written: '26 January 2022', ecli: 'ECLI:EU:T:2014:547' }] }, shown), undefined);
+    assert.equal(documentDateNote({ value: 'T-286/09', statedDate: '2014-06-12' }, shown), undefined);
+    assert.equal(documentDateNote({ value: 'T-286/09' }, shown), undefined);
+    assert.equal(documentDateNote({ value: 'T-286/09', statedDate: '2014-06-12' }, {}), undefined);
+    assert.equal(documentDateNote({ value: 'T-286/09', statedDate: '2022-01-26' }, { ...shown, caseMismatch: { cited: 'a', named: ['b'] } }), undefined);
+    assert.equal(documentDateNote({ value: 'T-286/09', statedDate: '2022-01-26', drafting: [{ kind: 'date', written: '26 January 2022', ecli: 'ECLI:EU:T:2014:547' }] }, shown), undefined);
   });
 
-  test('says when the footnote\'s ECLI led nowhere', () => {
-    assert.equal(ecliNotFoundNote('ECLI:EU:C:2024:667', 'C-611/22 P'),
-      "EUR-Lex holds no document under the footnote's ECLI (EU:C:2024:667). What is shown was found by the case number, C-611/22 P — check the ECLI.");
-    assert.equal(ecliNotFoundNote(undefined), undefined);
+  test('says when the ECLI led nowhere, and whose it is', () => {
+    const illumina = { value: 'EU:C:2024:667', ecli: 'ECLI:EU:C:2024:667', caseNumber: 'C-611/22 P' };
+    const notFound = { ecliNotFound: 'ECLI:EU:C:2024:667' };
+    assert.equal(ecliNotFoundNote(illumina, notFound),
+      "EUR-Lex holds no document under the footnote's ECLI (EU:C:2024:667): it may be mistyped, or the decision unpublished. What is shown was found by the case number, C-611/22 P — check that it is the decision cited.");
+    assert.equal(ecliNotFoundNote({ ...illumina, value: 'C-611/22 P' }, notFound),
+      'EUR-Lex holds no document under the ECLI given for this case elsewhere in your document (EU:C:2024:667): it may be mistyped, or the decision unpublished. What is shown was found by the case number, C-611/22 P — check that it is the decision cited.');
+    assert.equal(ecliNotFoundNote(illumina, { ecliUnread: 'ECLI:EU:C:2024:667' }),
+      "EUR-Lex has no English or French text to show under the footnote's ECLI (EU:C:2024:667). What is shown was found by the case number, C-611/22 P — check that it is the decision cited.");
+    assert.equal(ecliNotFoundNote(illumina, {}), undefined);
+  });
+
+  test('says of a short form that the date is the one the document gives the decision', () => {
+    // "France Télécom, paragraph 107" writes no date: it was told "This is cited with the date …".
+    assert.equal(documentDateNote({ value: 'France Télécom', statedDate: '2008-04-02', resolutionMethod: 'generated_variant' }, { documentDate: '2009-04-02' }),
+      'Your document gives this decision the date 2 April 2008, but the document shown is dated 2 April 2009. A case can be decided more than once under one number — check that this is the decision cited.');
+  });
+
+  test('says each thing once, the case before the date and the date before the ECLI', () => {
+    const paintGraphos = { value: 'Paint Graphos', ecli: 'ECLI:EU:C:2009:417', caseNumber: 'C-78/08', resolutionMethod: 'generated_variant' as const };
+    assert.deepEqual(courtDocumentNotes(paintGraphos, { ecliOfAnotherCase: { ecli: 'ECLI:EU:C:2009:417', named: ['C-7/08'] } }), [
+      'The ECLI given for this case elsewhere in your document (EU:C:2009:417) is that of Case C-7/08. The passage shown is from Case C-78/08 — correct the ECLI there.',
+    ]);
+    assert.deepEqual(courtDocumentNotes({ ...paintGraphos, value: 'EU:C:2009:417', resolutionMethod: undefined }, { caseMismatch: { cited: 'C-78/08', named: ['C-7/08'] } }), [
+      'The footnote gives case number C-78/08, but the document its ECLI (EU:C:2009:417) names is Case C-7/08. The passage shown is from that case — check the ECLI and the case number.',
+    ]);
+    // An ECLI that is another footnote's, or that led nowhere, is not said to name this document.
+    for (const [citation, found] of [[paintGraphos, {}], [{ ...paintGraphos, value: 'EU:C:2009:417' }, { ecliNotFound: 'ECLI:EU:C:2009:417' }]] as const) {
+      assert.match(courtDocumentNotes(citation, { ...found, caseMismatch: { cited: 'C-78/08', named: ['C-7/08'] } })[0], /but the document retrieved is of Case C-7\/08\./);
+    }
+    assert.equal(courtDocumentNotes({ value: 'T-286/09', caseNumber: 'T-286/09', statedDate: '2022-01-26' }, { ...shown, ecliNotFound: 'ECLI:EU:T:2014:999' }).length, 2);
+    assert.deepEqual(courtDocumentNotes({ value: 'T-286/09', caseNumber: 'T-286/09', statedDate: '2014-06-12' }, shown), []);
+  });
+
+  test('and does not say how the document was found where it is another case\'s', () => {
+    // "C-301/04 P, EU:T:2006:432": the ECLI's court letter led to T-301/04, not the case number.
+    assert.equal(ecliNotFoundNote({ value: 'EU:T:2006:432', ecli: 'ECLI:EU:T:2006:432', caseNumber: 'C-301/04 P' }, { ecliNotFound: 'ECLI:EU:T:2006:432', caseMismatch: { cited: 'C-301/04 P', named: ['T-301/04'] } }),
+      "EUR-Lex holds no document under the footnote's ECLI (EU:T:2006:432): it may be mistyped, or the decision unpublished.");
   });
 });

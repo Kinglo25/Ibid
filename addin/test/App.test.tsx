@@ -536,10 +536,32 @@ describe('a decision answered from what the server holds', () => {
     // Two things wrong with how the footnote wrote it, each said once: the year, which the
     // ECLI contradicts, and the kind of document, which the retrieved heading does.
     assert.deepEqual(screen.getAllByRole('alert').map((alert) => alert.textContent), [
-      'The footnote dates this 15 December 2002, but its ECLI (EU:C:2022:993) is of 2022 — check the date.',
+      'The footnote dates this 15 December 2002, but its ECLI (EU:C:2022:993) is of 2022 — check the date and the ECLI.',
       'The footnote calls this a judgment, but the document its ECLI names is an Advocate General’s Opinion, and that is what is shown here.',
     ]);
     assert.ok(screen.getByRole('link', { name: 'Superleague v FIFA, C-333/21 (opinion)' }));
+  });
+
+  test('a judgment opened for an Opinion whose ECLI is another case\'s is shown under its date', async () => {
+    // Footnote 14 of a real reply to the Article 102 consultation. The date is right and the ECLI
+    // is wrong; the judgment of 2022 came up under the number, and nothing on screen said so.
+    commissionFetch(decision('unused'), () => Promise.resolve([{
+      title: 'Servizio Elettrico Nazionale and Others, C-377/20', source: 'CURIA',
+      url: 'https://publications.europa.eu/resource/celex/62020CJ0377',
+      excerpt: '48 The judgment says this.', passage: 'cited', locator: 'Point 48', verifiedAt: '2026-12-30T10:00:00.000Z',
+      documentDate: '2022-05-12', ecliOfAnotherCase: { ecli: 'ECLI:EU:C:2024:726', named: ['C-48/22 P'] },
+    }]));
+    word = installWordStub(['Opinion of 9 December 2021, Servizio Elettrico Nazionale, C-377/20, EU:C:2024:726, paragraph 48.']);
+    render(<App />);
+    await paneReady();
+
+    word.putCursorOn(0);
+    await screen.findByText('48 The judgment says this.');
+    assert.deepEqual(screen.getAllByRole('alert').map((alert) => alert.textContent), [
+      'The footnote dates this 9 December 2021, but its ECLI (EU:C:2024:726) is of 2024 — check the date and the ECLI.',
+      "The footnote's ECLI (EU:C:2024:726) is that of Case C-48/22 P. The passage shown is from Case C-377/20, which the footnote names by its number and its name — correct the ECLI.",
+      'This is cited with the date 9 December 2021, but the document shown is dated 12 May 2022. A case can be decided more than once under one number — check that this is the decision cited.',
+    ]);
   });
 
   test('waits for the sources the reviewer has not been shown yet', async () => {

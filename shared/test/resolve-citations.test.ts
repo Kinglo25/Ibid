@@ -1142,3 +1142,96 @@ describe('regression — a case file is not a table of authorities', () => {
     assert.equal(found.status, 'unresolved_not_found');
   });
 });
+
+describe('a back-reference with a pinpoint Ibid cannot read', () => {
+  const INTEL = 'Case C-413/14 P, Intel v Commission, EU:C:2017:632, para. 40.';
+  const paragraphs = (reference: string) => {
+    const found = only(at([INTEL, reference], 1));
+    assert.equal(found.celex, '62014CJ0413');
+    return [found.locator?.start, found.pinpoint?.paragraphs];
+  };
+
+  test('a footnote number after the paragraph is not "and the next"', () => {
+    // "f.n." lost paragraph 12, and paragraph 40 — the footnote before's — was shown as cited.
+    assert.deepEqual(paragraphs('Ibid., para. 12 f.n. 3.'), [12, [12]]);
+    assert.deepEqual(paragraphs('Ibid., para. 12 f. n. 3.'), [12, [12]]);
+    assert.deepEqual(paragraphs('Ibid., para. 12 f.'), [12, [12, 13]]);
+  });
+
+  test('is not given the earlier footnote\'s paragraph in its place', () => {
+    for (const reference of ['Ibid. at 12.', 'Ibid., Rz. 12.', 'Ibid., 12-14.', 'Ibid. [12].', 'Ibid., paragraph 12a.', 'Supra note 1, Rz. 12.']) {
+      assert.deepEqual(paragraphs(reference), [undefined, undefined], reference);
+    }
+    // Bare, or with only words after it, it still repeats the paragraph.
+    assert.deepEqual(paragraphs('Ibid.'), [40, [40]]);
+    assert.deepEqual(paragraphs('Ibid. See also the reply of 2010.'), [40, [40]]);
+  });
+
+  test('nor once the reviewer has confirmed what the earlier footnote cites', () => {
+    const detected = detectCitationsAcrossFootnotes(['AKZO, para. 71.', 'Ibid. at 12.', 'Supra note 1.']);
+    const akzo = { ...only(detected[0]), status: 'resolved' as const, celex: '61986CJ0062', caseNumber: 'C-62/86', resolutionMethod: 'user_confirmed' as const };
+    const settled = reresolveBackReferences([[akzo], ...detected.slice(1)]);
+    assert.deepEqual(settled.slice(1).map((found) => [only(found).celex, only(found).locator?.start]), [['61986CJ0062', undefined], ['61986CJ0062', 71]]);
+  });
+});
+
+describe('a joined case cited again without its numbers', () => {
+  // CELLAR files a joined judgment under one of its numbers, and a back-reference carried only
+  // the first one written: `Ibid.` to Digital Rights Ireland gave a link instead of paragraph 54.
+  const notes = detectCitationsAcrossFootnotes([
+    'Joined Cases C-594/12 and C-293/12, Digital Rights Ireland and Seitlinger, paragraph 54.', 'Ibid.', 'Digital Rights Ireland, paragraph 55.', 'Supra note 1, paragraph 56.',
+  ]);
+
+  test('carries the other numbers the judgment may be filed under', () => {
+    for (const note of notes) assert.deepEqual([only(note).celex, only(note).alternativeCelexes], ['62012CJ0594', ['62012CJ0293']]);
+  });
+
+  test('also to the list a reviewer picks from', () => {
+    assert.deepEqual(citedAuthorities(notes).map((candidate) => candidate.alternativeCelexes), [['62012CJ0293']]);
+  });
+
+  test('and only beside the identifier they belong to', () => {
+    // The ECLI names one document; the joined numbers of another citation are not its names.
+    const [, opinion] = detectCitationsAcrossFootnotes([
+      'Joined Cases C-594/12 and C-293/12, Digital Rights Ireland, paragraph 54.', 'Case C-131/12, Google Spain, EU:C:2014:317, paragraph 80.',
+    ]);
+    assert.equal(only(opinion).alternativeCelexes, undefined);
+  });
+});
+
+describe('an authority mentioned inside "(citing …)"', () => {
+  test('is not what a later Id. means', () => {
+    // The Id. is a paper Ibid does not read, and AKZO is only what the paper cites: the five
+    // footnotes after it each opened AKZO at the paper's paragraph number.
+    const notes = detectCitationsAcrossFootnotes([
+      'Draft Guidelines on exclusionary abuses, ¶ 20.',
+      'Id. ¶ 26 (citing Case C-62/86, AKZO v Commission, EU:C:1991:286, ¶ 60).', 'Id. ¶ 35.', 'Id. ¶ 56.', 'Supra note 2, ¶ 57.',
+    ]);
+    assert.equal(notes[1].find((found) => found.celex === '61986CJ0062')?.status, 'resolved', 'the bracketed citation itself is still one');
+    for (const note of notes.slice(2)) assert.equal(only(note).status, 'unresolved_not_found');
+    // The pane settles back-references again after a confirmation, and must not undo this.
+    assert.deepEqual(reresolveBackReferences(notes)[2].map((found) => found.status), ['unresolved_not_found']);
+  });
+
+  test('leaves the authority the footnote does cite as the one meant', () => {
+    const cited = 'Case C-413/14 P, Intel v Commission, paragraph 138';
+    for (const bracket of ['(citing Case C-62/86, AKZO v Commission, paragraph 60)', '(quoting AKZO v Commission, C-62/86, paragraph 60)', '(citant l’affaire C-62/86, AKZO/Commission, point 60)']) {
+      const found = only(at([`${cited} ${bracket}.`, 'Ibid., paragraph 139.'], 1));
+      assert.deepEqual([found.status, found.celex, found.locator?.start], ['resolved', '62014CJ0413', 139], bracket);
+    }
+    // Nor does the reference take the bracket's paragraph for its own: `Id.` alone repeats 138.
+    const bracket = '(citing Case C-62/86, AKZO v Commission, EU:C:1991:286, ¶ 60)';
+    const notes = detectCitationsAcrossFootnotes([`${cited}.`, `Id. ¶ 26 ${bracket}.`, 'Id. ¶ 30.', `Id. ${bracket}.`]);
+    assert.deepEqual(notes.map(([first]) => [first.celex, first.locator?.start]), [['62014CJ0413', 138], ['62014CJ0413', 26], ['62014CJ0413', 30], ['62014CJ0413', 30]]);
+    // An ordinary bracket is how a footnote cites, and stays one.
+    assert.equal(only(at(['The burden is on the Commission (see Case C-62/86, AKZO v Commission, paragraph 60).', 'Ibid., paragraph 61.'], 1)).celex, '61986CJ0062');
+  });
+
+  test('is still found where a later footnote says it was cited there', () => {
+    const [, , again] = detectCitationsAcrossFootnotes([
+      'Case C-62/86, AKZO v Commission, paragraph 60.', 'Case C-413/14 P, Intel v Commission, paragraph 138 (citing Case C-62/86, AKZO v Commission, paragraph 60).',
+      'AKZO v Commission, cited in footnote 2, paragraph 71.',
+    ]);
+    assert.deepEqual(only(again).citedIn, { footnote: 2, agrees: true });
+  });
+});

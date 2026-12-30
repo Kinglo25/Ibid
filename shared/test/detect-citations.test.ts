@@ -2039,10 +2039,237 @@ describe('the date a footnote gives a court document', () => {
     assert.deepEqual(dates('As the Commission said on 3 May 2001, see Alpha, C-1/99.'), [undefined]);
   });
 
+  test('nor from a decision named before this one, by its name or by another court\'s number', () => {
+    // Each of these put "This is cited with the date 14 February 1978, but the document shown is
+    // dated 3 July 1991" above the right judgment. What separates the two decisions is a second
+    // decision word, "and Case", "on appeal", the first one's pinpoint, or the end of a sentence.
+    for (const text of [
+      'Judgment of 14 February 1978, United Brands v Commission, and Case C-62/86, AKZO v Commission, paragraph 60.',
+      'Case T-286/09, Intel v Commission, judgment of 12 June 2014, on appeal Case C-413/14 P.',
+      'Judgment of 14 October 2010, Deutsche Telekom v Commission. See also Case C-52/09, TeliaSonera, paragraph 24.',
+      'Judgment of 14 October 2010, Deutsche Telekom, paragraph 80, and TeliaSonera, C-52/09, paragraph 31.',
+      'By judgment of 6 September 2017, the Court of Justice set aside the judgment of the General Court in Case T-286/09.',
+      'European Court of Human Rights, judgment of 27 September 2011, Menarini v Italy, no 43509/08, and Chalkor v Commission, C-386/10 P.',
+      'Arrêt du 14 février 1978, United Brands/Commission, et affaire C-62/86, AKZO/Commission, point 60.',
+      'Arrêt du 12 juin 2014, Intel/Commission, annulé sur pourvoi dans l’affaire C-413/14 P, point 138.',
+    ]) assert.equal(dates(text).at(-1), undefined, text);
+    // The same rule for the older check of a date against the ECLI's year.
+    const [akzo] = detectCitations('Judgment of 14 February 1978, United Brands v Commission, and Case C-62/86, AKZO v Commission, EU:C:1991:286, paragraph 60.');
+    assert.equal(akzo.drafting, undefined);
+  });
+
+  test('nor from an "order", an "opinion" or a "judgment" that is not an EU court\'s', () => {
+    for (const text of [
+      'In order to implement the agreement of 1 January 1994, see Case C-1/99.',
+      'The Commission issued a reasoned opinion of 5 October 2017, which led to Case C-78/18, Commission v Hungary, paragraph 97.',
+      'The judgment upholding the Commission decision of 27 June 2017, Case T-612/17, Google and Alphabet v Commission.',
+      'See the judgment of the Bundesgerichtshof of 12 July 2018, and now Meta Platforms, C-252/21, paragraph 47.',
+      'European Council conclusions of 21 July 2020, and Hungary v Parliament and Council, C-156/21.',
+      'The order for reference of 4 May 2018 in Case C-311/18.',
+    ]) assert.equal(dates(text).at(-1), undefined, text);
+  });
+
+  test('and is still read across what the Court and its citers write around it', () => {
+    assert.deepEqual(dates('Judgment of the Court (Grand Chamber) of 27 March 2012, Post Danmark, C-209/10, paragraph 44.'), ['2012-03-27']);
+    assert.deepEqual(dates('Order of the President of the General Court of 12 July 2024, Alpha v Commission, T-511/24 R.'), ['2024-07-12']);
+    assert.deepEqual(dates('Opinion of Advocate General Kokott delivered on 29 April 2010, Akzo Nobel, C-550/07 P, point 5.'), ['2010-04-29']);
+    assert.deepEqual(dates('Conclusions de l’avocat général Kokott du 29 avril 2010, Akzo Nobel, C-550/07 P, point 5.'), ['2010-04-29']);
+    assert.deepEqual(dates('Judgments of 3 May 2001, Alpha v Commission, C-1/99, and of 4 June 2002, Beta v Commission, C-2/00.'), ['2001-05-03', '2002-06-04']);
+    assert.deepEqual(dates('Judgment of 12 June 2014, Intel Corp. v. Commission, T-286/09.'), ['2014-06-12']);
+    assert.deepEqual(dates('Judgment of 14 September 2010, Akzo Nobel N.V. and Others v Commission (hereinafter ‘the Akzo judgment’), C-550/07 P.'), ['2010-09-14']);
+    // Initials are no sentence end, and a pinpoint between a case number and its ECLI is this citation's own.
+    assert.deepEqual(dates('Judgment of 2 May 2018, K. and H. F. (Right of residence and alleged war crimes), C-331/16 and C-366/16, EU:C:2018:296, paragraph 40.'), ['2018-05-02']);
+    assert.deepEqual(dates('Judgment of 19 January 2023, Unilever Italia, C-680/20, para 37, EU:C:2023:33.'), ['2023-01-19']);
+    // The Court dates each of a list, and says "judgments" once, a paragraph before the last.
+    assert.deepEqual(dates('See, to that effect, judgments of 13 March 2007, Unibet, C-432/05, EU:C:2007:163, paragraphs 37 to 42 and the case-law cited, of 16 July 2020, Facebook Ireland and Schrems, C-311/18, EU:C:2020:559, paragraph 187 and the case-law cited, and of 19 November 2019, A. K. and Others (Independence of the Disciplinary Chamber of the Supreme Court), C-585/18, C-624/18 and C-625/18, EU:C:2019:982, paragraph 120.'),
+      ['2007-03-13', '2020-07-16', '2019-11-19']);
+  });
+
+  test('and is not lent by a judgment to the Opinion given in the same case', () => {
+    // One case number, two documents: the Opinion was told that its year is not its ECLI's.
+    const found = detectCitations('Judgment of 21 May 2015, CDC Hydrogen Peroxide, C-352/13, EU:C:2015:335, paragraph 57, where the Court did not follow point 124 of the Opinion of Advocate General Jääskinen in CDC Hydrogen Peroxide, C-352/13, EU:C:2014:2443.');
+    assert.deepEqual(found.map((citation) => [citation.celex, citation.statedDate, citation.drafting]), [['62013CJ0352', '2015-05-21', undefined], ['62013CC0352', undefined, undefined]]);
+  });
+
+  test('is this footnote\'s own: another footnote\'s is not compared with a citation in full', () => {
+    // The Commission's Intel decision misdates C-202/07 P once, and every later footnote that
+    // cited the judgment without a date was told that it was cited with the wrong one.
+    const notes = detectCitationsAcrossFootnotes([
+      'Judgment of 2 April 2008, France Télécom v Commission, C-202/07 P, paragraph 107.',
+      'Case C-202/07 P, France Télécom v Commission, paragraph 108.',
+      'Judgment of 2 April 2009, France Télécom v Commission, C-202/07 P, paragraph 109.',
+      'France Télécom v Commission, paragraph 110.',
+    ]);
+    assert.deepEqual(notes.map(([found]) => found.statedDate), ['2008-04-02', undefined, '2009-04-02', '2009-04-02']);
+  });
+
+  test('is a short form\'s or a back-reference\'s own where it writes one', () => {
+    const notes = detectCitationsAcrossFootnotes([
+      'Judgment of 2 April 2008, France Télécom v Commission, C-202/07 P, paragraph 107.',
+      'Judgment of 2 April 2009, France Télécom v Commission, paragraph 108.',
+      'Judgment of 2 April 2009 in France Télécom v Commission, paragraph 109.',
+      'Judgment of 2 April 2009, supra note 1, paragraph 110.',
+      // Another decision's date, named before it, is not this one's: the carried date stands.
+      'Judgment of 12 June 2014, Intel v Commission, paragraph 5, and France Télécom v Commission, paragraph 111.',
+    ]);
+    assert.deepEqual(notes.slice(1, 4).map(([found]) => found.statedDate), ['2009-04-02', '2009-04-02', '2009-04-02']);
+    assert.equal(notes[4].find((found) => found.celex === '62007CJ0202')?.statedDate, '2008-04-02');
+  });
+
   test('stays with the authority through a short form and an Ibid.', () => {
     const notes = detectCitationsAcrossFootnotes([
       'Judgment of 26 January 2022, Intel v Commission, T-286/09, paragraph 100.', 'Ibid., paragraph 101.', 'Intel v Commission, paragraph 102.',
     ]);
     assert.deepEqual(notes.map(([found]) => found.statedDate), ['2022-01-26', '2022-01-26', '2022-01-26']);
+  });
+});
+
+describe('a paragraph written out after its article, before the act', () => {
+  // "Art. 6 para. 1 f. GDPR" opened recitals 1 and 2 as the passage cited: the paragraph was
+  // read as the act's own, and an act's own numbered passages are its recitals.
+  const provision = (text: string) => {
+    const [found] = detectCitationsAcrossFootnotes(['Regulation (EU) 2016/679 (the “GDPR”).', text])[1];
+    return [found?.celex, found?.locator?.kind, found?.locator?.start, found?.locator?.paragraph, found?.locator?.end, found?.pinpoint?.paragraphs];
+  };
+  for (const [text, start, paragraph] of [
+    ['Art. 28 para. 3 GDPR.', 28, 3],
+    ['Article 28, paragraph 3 of the GDPR.', 28, 3],
+    ['Article 28 § 3 of Regulation (EU) 2016/679.', 28, 3],
+    // Several paragraphs, or one and what follows it: the whole article, which holds them all.
+    ['Art. 6 para. 1 f. GDPR.', 6, undefined],
+    ['Article 6 § 1 f. of the GDPR.', 6, undefined],
+    ['Art. 6 para. 1 f. of Regulation (EU) 2016/679.', 6, undefined],
+    ['Art. 9 para. 2 ff. GDPR.', 9, undefined],
+    ['Art. 6 paras 1 and 4 GDPR.', 6, undefined],
+  ] as const) {
+    test(text, () => assert.deepEqual(provision(text), ['32016R0679', 'article', start, paragraph, undefined, undefined]));
+  }
+
+  test('a recital, or an article\'s paragraph in brackets, is read as before', () => {
+    assert.deepEqual(provision('recital 47 f. GDPR.'), ['32016R0679', 'point', 47, undefined, undefined, [47, 48]]);
+    assert.deepEqual(provision('Art. 6(1) f. GDPR.'), ['32016R0679', 'article', 6, 1, undefined, undefined]);
+  });
+});
+
+describe('an article cited with the one after it', () => {
+  const provision = (text: string) => detectCitationsAcrossFootnotes(['Regulation (EU) 2022/1925 (the “DMA”).', text])[1][0]?.locator;
+
+  test('is both articles', () => {
+    // The pane showed Article 5 as the passage cited, and nothing said Article 6 was cited too.
+    const both = { kind: 'article', start: 5, paragraph: undefined, end: 6 };
+    assert.deepEqual(provision('Art. 5 f. DMA.'), both);
+    assert.deepEqual(provision('Articles 5 f. of Regulation (EU) 2022/1925.'), both);
+    assert.deepEqual(provision('Regulation (EU) 2022/1925, Articles 5 f.'), both);
+  });
+
+  test('but a letter written against the number is not "and the next"', () => {
+    assert.equal(provision('DMA, Article 6(1)f.'), undefined);
+    assert.deepEqual(provision('DMA, Article 6(1) f.'), { kind: 'article', start: 6, paragraph: 1, end: undefined });
+  });
+});
+
+describe('a list of paragraphs and the date written after it', () => {
+  const paragraphs = (text: string) => detectCitations(text)[0]?.pinpoint?.paragraphs;
+
+  test('the next judgment\'s day is not one of the paragraphs', () => {
+    // "paragraph 149, and 27 April 1994" opened AKZO at paragraph 27, then 149.
+    assert.deepEqual(paragraphs('EU:C:1991:286, paragraph 149, and 27 April 1994, Almelo, C-393/92.'), [149]);
+    assert.deepEqual(paragraphs('EU:C:2023:33, paras 129-131 and 24 October 2024, Intel, C-240/22 P.'), [129, 130, 131]);
+    assert.deepEqual(paragraphs('EU:C:1991:286, paragraph 149 f., and 27 April 1994, Almelo.'), [149, 150]);
+    assert.deepEqual(paragraphs('EU:C:1991:286, points 12 et 14, 1er août 2018, Alpha.'), [12, 14]);
+    assert.deepEqual(paragraphs('EU:C:1991:286, paragraph 149 – 27 April 1994, Almelo.'), [149]);
+  });
+
+  test('and a number followed by a word that is only sometimes a month is', () => {
+    assert.deepEqual(paragraphs('EU:C:1991:286, paragraphs 12 and 13 may be read together.'), [12, 13]);
+  });
+});
+
+describe('a paragraph of the citing document, written before the one cited', () => {
+  const paragraphs = (text: string) => detectCitations(text)[0]?.pinpoint?.paragraphs;
+
+  test('is stepped over', () => {
+    // How the General Court refers a reader back: 73 citations of its Intel judgment opened the
+    // cross-reference, paragraph 71 of the citing judgment, instead of the paragraph cited.
+    assert.deepEqual(paragraphs('Case C-549/10 P, Tomra Systems v Commission, paragraph 73 above, paragraph 68.'), [68]);
+    assert.deepEqual(paragraphs('Case C-549/10 P, Tomra Systems v Commission, paragraph 73 above, paragraphs 73, 74 and 77.'), [73, 74, 77]);
+    assert.deepEqual(paragraphs('Case C-549/10 P, para 73 above, para 68.'), [68]);
+    assert.deepEqual(paragraphs('Affaire C-549/10 P, Tomra Systems/Commission, point 73 ci-dessus, point 68.'), [68]);
+    const notes = detectCitationsAcrossFootnotes([
+      'Case 85/76, Hoffmann-La Roche v Commission, EU:C:1979:36, paragraph 38.', 'Hoffmann-La Roche v Commission, paragraph 71 above, paragraph 89.',
+      'Hoffmann-La Roche v Commission, paragraph 71 above, and the judgment under appeal, paragraph 12.',
+    ]);
+    assert.deepEqual(notes[1][0].pinpoint?.paragraphs, [89]);
+    assert.equal(notes[2][0].pinpoint, undefined, 'what follows in the sentence is not beside the name');
+  });
+
+  test('and is no pinpoint where it stands alone', () => {
+    assert.equal(paragraphs('Case C-549/10 P, Tomra Systems v Commission, paragraph 73 above.'), undefined);
+    assert.equal(paragraphs('Case C-549/10 P, Tomra Systems v Commission (see points 37 and 38 of the present Opinion).'), undefined);
+    assert.equal(paragraphs('Affaire C-549/10 P, Tomra Systems/Commission (voir point 37 du présent arrêt).'), undefined);
+  });
+
+  test('while a paragraph of the judgment cited is still read', () => {
+    assert.deepEqual(paragraphs('Case C-549/10 P, Tomra Systems v Commission, paragraphs 40 and above.'), [40]);
+    // "my Opinion" is the one cited; and "this order" is as often the one cited as the one in hand.
+    assert.deepEqual(paragraphs('Case C-567/14, Genentech, points 59 to 62 of my Opinion.'), [59, 60, 61, 62]);
+    assert.deepEqual(paragraphs('Case C-275/13, Elcogás, EU:C:2014:2314. At paragraph 23 of this order, the Court answered.'), [23]);
+  });
+});
+
+describe('the kind of document, where the footnote goes on to mention another', () => {
+  const kinds = (text: string) => detectCitations(text).map((found) => [found.documentType, found.celex]);
+
+  test('is the word before the citation, not a nearer one after it', () => {
+    // Each of these derived the Advocate General's Opinion and put it on screen as the judgment.
+    assert.deepEqual(kinds('Judgment of the Court (Third Chamber) of 11 September 2014, MasterCard and Others v Commission, C-382/12 P, para. 166. See also Advocate General Kokott in the Opinion in Google Shopping.'),
+      [['judgment', '62012CJ0382']]);
+    assert.deepEqual(kinds('C-274/99 P Connolly v Commission, paragraph 39 and Opinion of Advocate General Kokott in Satakunnan.'), [['judgment', '61999CJ0274']]);
+    assert.deepEqual(kinds('Case C-549/10 P, Tomra Systems v Commission, paragraphs 73 and 74, and the Opinion of Advocate General Mazák in that case.'), [['judgment', '62010CJ0549']]);
+  });
+
+  test('and still the word after it, where that is what names it', () => {
+    assert.deepEqual(kinds('Case C-413/14 P, Intel v Commission, Opinion of Advocate General Wahl, point 73.'), [['opinion', '62014CC0413']]);
+    assert.deepEqual(kinds('Case T-511/24 R, Alpha v Commission, Order of 12 July 2024.'), [['order', '62024TO0511']]);
+    // The pinpoint can stand inside the name — "point 73 of the Opinion" — and otherwise ends it.
+    assert.deepEqual(kinds('Case C-413/14 P, Intel v Commission, point 73 of the Opinion of Advocate General Wahl.'), [['opinion', '62014CC0413']]);
+    for (const points of ['points 59 to 62', 'points 59–62', 'points 59 ff.', 'points 59, 61 to 63 and 65']) {
+      assert.deepEqual(kinds(`Case C-567/14, Genentech, ${points} of my Opinion.`), [['opinion', '62014CC0567']], points);
+    }
+    assert.deepEqual(kinds('Case C-413/14 P, Intel v Commission, paragraph 71 above, point 73 of the Opinion of Advocate General Wahl.'), [['opinion', '62014CC0413']]);
+    assert.deepEqual(kinds('Case C-413/14 P, Intel v Commission, paragraph 138, contrary to the Opinion of Advocate General Wahl.'), [['judgment', '62014CJ0413']]);
+    assert.deepEqual(kinds('Case C-413/14 P, Intel v Commission, paragraphs 138 to 140, contrary to the Opinion of Advocate General Wahl.'), [['judgment', '62014CJ0413']]);
+  });
+
+  test('and not the word before it, where that names another document', () => {
+    // Another case's Opinion, one that cites this case, and a judgment an earlier sentence is about.
+    assert.deepEqual(kinds('Opinion of Advocate General Kokott in British Airways, point 28, and Case C-62/86, AKZO v Commission, paragraph 60.'), [['judgment', '61986CJ0062']]);
+    assert.deepEqual(kinds('Case C-413/14 P, Intel v Commission, point 40 of the Opinion of Advocate General Wahl (citing Case C-62/86, AKZO v Commission, paragraph 60).'),
+      [['opinion', '62014CC0413'], ['judgment', '61986CJ0062']]);
+    assert.deepEqual(kinds('In the judgment of 4 July 2023 the Court disagreed. See C-252/21, Opinion of Advocate General Rantos, point 12.'), [['opinion', '62021CC0252']]);
+  });
+
+  test('"Opinion of" and a date is an Opinion, and an Opinion of the Court on an agreement is not', () => {
+    assert.deepEqual(kinds('Opinion of 9 December 2021, Servizio Elettrico Nazionale and Others, C-377/20, paragraph 48.'), [['opinion', '62020CC0377']]);
+    assert.deepEqual(kinds('Opinion 1/15 of 26 July 2017, and Schrems v Data Protection Commissioner, C-362/14.'), [['judgment', '62014CJ0362']]);
+    for (const lead of ['As noted in the', 'See', 'In', 'Compare', 'Cf.', 'See, in particular,']) {
+      assert.deepEqual(kinds(`${lead} Opinion of 23 February 2006 in British Airways v Commission, C-95/04 P, point 76.`), [['opinion', '62004CC0095']], lead);
+    }
+    assert.deepEqual(kinds('Case C-377/20, Servizio Elettrico Nazionale, Opinion of 9 December 2021, point 48.'), [['opinion', '62020CC0377']]);
+  });
+
+  test('nor is an opinion another body gave', () => {
+    // The Commission opens an infringement with a reasoned opinion, and courts cite the Venice
+    // Commission's and EFSA's. Each of these opened the Advocate General's Opinion in the case.
+    for (const [text, celex] of [
+      ['The Commission issued a reasoned opinion of 5 October 2017, which led to Case C-78/18, Commission v Hungary, paragraph 97.', '62018CJ0078'],
+      ['Reasoned Opinion of 5 October 2017, Commission v Hungary, C-78/18, paragraph 97.', '62018CJ0078'],
+      ['See the Venice Commission’s opinion of 11 December 2017, Commission v Poland, C-619/18, paragraph 71.', '62018CJ0619'],
+      ['EFSA Opinion of 5 June 2019, relied on in Bayer CropScience v Commission, C-499/18 P, paragraph 50.', '62018CJ0499'],
+      ['Commission v Hungary, C-78/18, preceded by a reasoned opinion of 5 October 2017.', '62018CJ0078'],
+    ] as const) {
+      assert.deepEqual(kinds(text), [['judgment', celex]], text);
+      assert.deepEqual(detectCitations(text).map((found) => found.statedDate), [undefined], text);
+    }
   });
 });

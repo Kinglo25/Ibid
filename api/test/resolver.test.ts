@@ -3096,6 +3096,24 @@ describe('a document of another case than the footnote names', () => {
       assert.ok(calls[1].url.includes('62008CJ0078'));
     });
 
+    test('also where the footnote sums the other parties up as "and Others"', async () => {
+      // A reply to the Article 102 consultation cites the Opinion in C-377/20 with an ECLI of
+      // C-48/22 P. The Opinion's heading names every party, so it has no "Others" in it, and
+      // paragraph 48 of the other case was shown for want of that one word.
+      const googleShopping = () => html('<p>JUDGMENT OF THE COURT (Grand Chamber)</p><p>10 September 2024</p><p>In Case C‑48/22 P,</p><p>Google LLC</p><p class="count" id="point48">48</p><p>The other case’s paragraph.</p>');
+      const opinion = () => html('<p>OPINION OF ADVOCATE GENERAL RANTOS</p><p>delivered on 9 December 2021 (1)</p><p>Case C‑377/20</p><p>Servizio Elettrico Nazionale SpA, ENEL SpA, Enel Energia SpA v Autorità Garante della Concorrenza e del Mercato</p><p class="count" id="point48">48.</p><p>The Advocate General’s point.</p>');
+      for (const parties of ['Servizio Elettrico Nazionale SpA and Others', 'Servizio Elettrico Nazionale e.a.', 'Servizio Elettrico Nazionale et autres']) {
+        const { resolver } = makeResolver({ fetcher: stubFetcher([googleShopping(), opinion()]).fetcher });
+        const [preview] = await resolver.resolve(curiaJudgmentLookup({
+          caseNumber: 'C-377/20', caseName: `${parties} v Autorità Garante della Concorrenza e del Mercato`, celex: '62020CC0377', ecli: 'ECLI:EU:C:2024:726',
+          documentType: 'opinion', locator: { kind: 'point', start: 48 }, paragraphs: [48],
+        }));
+        assert.ok(preview.excerpt.includes('The Advocate General’s point.'), preview.excerpt);
+        assert.deepEqual(preview.ecliOfAnotherCase, { ecli: 'ECLI:EU:C:2024:726', named: ['C-48/22 P'] });
+        assert.deepEqual([preview.caseMismatch, preview.documentType, preview.documentDate], [undefined, undefined, '2021-12-09']);
+      }
+    });
+
     test('but not where the name does not agree, nor where there is no name', async () => {
       for (const name of ['Paint Graphos', undefined]) {
         const { fetcher } = stubFetcher([vaessen(), paintGraphos('Some Other Party v Ministero')]);
@@ -3318,11 +3336,99 @@ describe('what a reviewer needs to see that another document was meant', () => {
     assert.equal(preview.ecliNotFound, 'ECLI:EU:T:2014:999');
   });
 
+  test('which is said again once the copy held under the ECLI is gone', async () => {
+    const { fetcher } = stubFetcher([documentResponse(judgment), noSuchDocument('x'), noSuchDocument('x'), html(judgment)]);
+    const { resolver } = makeResolver({ fetcher, minRequestIntervalMs: 0 });
+    const lookup = (start: number) => curiaJudgmentLookup({ caseNumber: 'T-286/09', celex: '62009TJ0286', ecli: 'ECLI:EU:T:2014:999', locator: { kind: 'point', start } });
+    assert.equal((await resolver.resolve(lookup(1)))[0].ecliNotFound, undefined);
+    assert.equal((await resolver.resolve(lookup(2)))[0].ecliNotFound, 'ECLI:EU:T:2014:999');
+  });
+
+  test('and never where the ECLI was not asked, or EUR-Lex holds it', async () => {
+    const lookup = curiaJudgmentLookup({ caseNumber: 'T-286/09', celex: '62009TJ0286', ecli: 'ECLI:EU:T:2014:547' });
+    // A gateway with no `/ecli` beside its `/celex`: the ECLI is never asked, so nothing is known of it.
+    const gateway = makeResolver({ fetcher: stubFetcher([html(judgment)]).fetcher, cellarBaseUrl: 'https://gateway.test/documents' });
+    const [unasked] = await gateway.resolver.resolve(lookup);
+    assert.deepEqual([unasked.ecliNotFound, unasked.ecliUnread], [undefined, undefined]);
+
+    // The document is there, in no English or French rendition. What is on screen came by the
+    // case number, and may be another decision: that is said, and not that the ECLI is unknown.
+    const { fetcher } = stubFetcher([noSuchRendition(), noSuchRendition(), noSuchRendition(), noSuchRendition(), html(judgment)]);
+    const [elsewhere] = await makeResolver({ fetcher, minRequestIntervalMs: 0 }).resolver.resolve(lookup);
+    assert.deepEqual([elsewhere.ecliNotFound, elsewhere.ecliUnread], [undefined, 'ECLI:EU:T:2014:547']);
+    assert.ok(elsewhere.excerpt.length > 0);
+  });
+
+  test('nor is another document shown because the ECLI\'s own files failed', async () => {
+    // Two renditions listed, and both files answering 503: EUR-Lex is in trouble, which a
+    // different identifier does not mend. The case number's document may be another decision.
+    const list = () => new Response('<li><a href="http://publications.europa.eu/resource/cellar/a/DOC_1"></a><li title="stream_label">celex-x.ENG.xhtml.techmd.rdf</li></li>'
+      + '<li><a href="http://publications.europa.eu/resource/cellar/b/DOC_1"></a><li title="stream_label">celex-x.ENG.html.techmd.rdf</li></li>', { status: 300 });
+    const busy = () => new Response('busy', { status: 503 });
+    const { fetcher, calls } = stubFetcher([list(), busy(), list(), busy(), list(), busy(), list(), busy()]);
+    const [preview] = await makeResolver({ fetcher, minRequestIntervalMs: 0, maxRetries: 0 }).resolver
+      .resolve(curiaJudgmentLookup({ caseNumber: 'T-286/09', celex: '62009TJ0286', ecli: 'ECLI:EU:T:2014:547' }));
+    assert.ok(calls.every((call) => !call.url.includes('/celex/')), 'the case number is not asked instead');
+    assert.ok(preview.url.startsWith('https://curia.europa.eu/'));
+  });
+
   test('which is not said where the ECLI answered, or none was given', async () => {
     for (const ecli of ['ECLI:EU:T:2014:547', undefined]) {
       const { resolver } = makeResolver({ fetcher: stubFetcher([html(judgment)]).fetcher });
       const [preview] = await resolver.resolve(curiaJudgmentLookup({ caseNumber: 'T-286/09', celex: '62009TJ0286', ecli }));
       assert.equal(preview.ecliNotFound, undefined);
     }
+  });
+});
+
+describe('an answer built on a lookup that failed', () => {
+  const judgment = (paragraph: string) => `<p>JUDGMENT OF THE COURT</p><p>12 June 2014</p><p>In Case C‑293/12,</p><p class="count" id="point100">100</p><p>${paragraph}</p>`;
+
+  test('is not kept: an ECLI EUR-Lex starts to hold is found the next time', async () => {
+    const { fetcher } = stubFetcher([noSuchDocument('x'), html(judgment('By the case number.')), html(judgment('By the ECLI.'))]);
+    const { resolver } = makeResolver({ fetcher, minRequestIntervalMs: 0 });
+    const lookup = curiaJudgmentLookup({ ecli: 'ECLI:EU:C:2026:999', locator: { kind: 'point', start: 100 }, paragraphs: [100] });
+    const [first] = await resolver.resolve(lookup);
+    const [second] = await resolver.resolve(lookup);
+    assert.equal(first.ecliNotFound, 'ECLI:EU:C:2026:999');
+    assert.equal(second.ecliNotFound, undefined);
+    assert.ok(second.excerpt.includes('By the ECLI.'), second.excerpt);
+  });
+
+  test('nor is a summary shown because the French could not be fetched', async () => {
+    const summary = () => html('<!--Filename : JJA@TRA-DOC-EN-INF-C-0196-2007-200804278-05_00--><p>Judgment of the Court (Third Chamber) of 6 March 2008 – Commission v Spain</p><p>1. Actions for failure to fulfil obligations (see paras 25-26)</p>');
+    const french = () => html('<!--Filename : JJA@TRA-DOC-FR-ARRET-C-0196-2007--><p>ARRÊT DE LA COUR (troisième chambre)</p><p class="count" id="point35">35</p><p>Le point trente-cinq.</p>');
+    const { fetcher, calls } = stubFetcher([summary(), new Response('busy', { status: 503 }), french()]);
+    const { resolver } = makeResolver({ fetcher, minRequestIntervalMs: 0, maxRetries: 0 });
+    const lookup = curiaJudgmentLookup({ celex: '62007CJ0196', locator: { kind: 'point', start: 35 }, paragraphs: [35] });
+    assert.equal((await resolver.resolve(lookup))[0].passage, 'summary');
+    const [again] = await resolver.resolve(lookup);
+    assert.equal(again.passage, 'cited');
+    assert.ok(again.excerpt.includes('Le point trente-cinq.'));
+    assert.equal(calls.length, 3);
+  });
+
+  test('nor another case\'s document, shown because the cited number could not be asked', async () => {
+    const other = () => documentResponse('<p>JUDGMENT OF THE COURT</p><p>16 July 2009</p><p>In Case C‑7/08,</p><p>Har Vaessen Douane Service</p><p class="count" id="point9">9</p><p>Another case.</p>');
+    const right = () => documentResponse('<p>JUDGMENT OF THE COURT</p><p>8 September 2011</p><p>In Joined Cases C‑78/08 to C‑80/08,</p><p>Paint Graphos</p><p class="count" id="point9">9</p><p>The case cited.</p>');
+    const { fetcher } = stubFetcher([other(), new Response('busy', { status: 503 }), notModified(), right()]);
+    const { resolver } = makeResolver({ fetcher, minRequestIntervalMs: 0, maxRetries: 0 });
+    const lookup = curiaJudgmentLookup({ value: 'EU:C:2009:417', caseNumber: 'C-78/08', caseName: 'Paint Graphos', celex: '62008CJ0078', ecli: 'ECLI:EU:C:2009:417', locator: { kind: 'point', start: 9 }, paragraphs: [9] });
+    assert.deepEqual((await resolver.resolve(lookup))[0].caseMismatch, { cited: 'C-78/08', named: ['C-7/08'] });
+    const [again] = await resolver.resolve(lookup);
+    assert.equal(again.caseMismatch, undefined);
+    assert.ok(again.excerpt.includes('The case cited.'), again.excerpt);
+  });
+});
+
+describe('two articles cited together', () => {
+  test('are both shown, though a chapter begins between them', async () => {
+    const article = (n: number, text: string) => `<p class="oj-ti-art">Article ${n}</p><p>1. ${text}</p>`;
+    const act = `${article(4, 'Four.')}<p class="oj-ti-section-1">CHAPTER III</p>${article(5, 'Five.')}<p class="oj-ti-section-1">CHAPTER IV</p>${article(6, 'Six.')}`;
+    const { resolver } = makeResolver({ fetcher: stubFetcher([html(act)]).fetcher });
+    const [preview] = await resolver.resolve(eurLexLookup({ locator: { kind: 'article', start: 4, end: 5 } }));
+    assert.equal(preview.locator, 'Article 4–5');
+    assert.ok(preview.excerpt.includes('Four.') && preview.excerpt.includes('Five.'), preview.excerpt);
+    assert.ok(!preview.excerpt.includes('Six.') && !preview.excerpt.includes('CHAPTER IV'), preview.excerpt);
   });
 });

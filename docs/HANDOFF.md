@@ -1,6 +1,6 @@
 # Ibid engineering handoff
 
-Last updated: 2026-11-24
+Last updated: 2026-12-30
 
 ## Goal
 
@@ -59,9 +59,9 @@ npm run verify   # lint → test type-check → tests → build
 ```
 
 - `npm run lint` passes with no errors or warnings across all three workspaces.
-- `npm run test` passes: 952 tests (438 detection and resolution, 341 resolver, document store, contract and the server process, 173 task pane — three of those skip where their sample document is not in the checkout). Note the pre-existing intermittent hang in `addin/test/App.test.tsx` recorded under "Known issue" below — re-run if a verify stalls.
+- `npm run test` passes: 1,003 tests (474 detection and resolution, 349 resolver, document store, contract and the server process, 180 task pane — three of those skip where their sample document is not in the checkout). Note the pre-existing intermittent hang in `addin/test/App.test.tsx` recorded under "Known issue" below — re-run if a verify stalls.
 - `npm run answer-key` passes: six documents against their answer keys, 753 citations read by hand — the 2026 draft merger guidelines (624), and the replies to the Article 102 and merger-guidelines consultations from Allen & Overy, Linklaters, Vogel & Vogel (in French), the City of London Law Society and Freshfields (129 between them). One citation at a wrong document, which the note itself reads that way and which the known list quotes and explains; 4 at a wrong pinpoint, each reading so in the .docx itself. Every other gap is listed with its reason in `scripts/answer-keys/<name>.known.json`, and reading those lists is most of what these documents have to say. Outside `verify`: it needs the documents, which are not in the repository — `npm run samples` fetches five of the six.
-- `npm run corpus` passes: 58 documents, all read, 6,599 notes and 4,218 parentheses in the running text, 3,533 citations, 562 identifiers checked against CELLAR, 3 disagreements between a citation's own ECLI and the identifier derived from its case number — all three the document's own error, each checked by hand against the footnote and against the live document and written down in `scripts/corpus-known.json` (24 November 2026). Outside `verify`: it needs the network and takes about twenty minutes.
+- `npm run corpus` passes: 58 documents, all read, 6,599 notes and 4,218 parentheses in the running text, 3,532 citations, 562 identifiers checked against CELLAR, 3 disagreements between a citation's own ECLI and the identifier derived from its case number — all three the document's own error, each checked by hand against the footnote and against the live document and written down in `scripts/corpus-known.json` (24 November 2026). Outside `verify`: it needs the network and takes about twenty minutes.
 - `npm run word-check` passes: the .docx reader and real Word agree on all 1,991 footnotes of the Intel decision, and on every other sample. Outside `verify`: it needs Word on Windows.
 - `npm run typecheck:test` passes (`tsconfig.test.json`, plus `addin/tsconfig.test.json`).
 - `npm run build` passes (shared TypeScript, API TypeScript, and Vite production build).
@@ -956,7 +956,10 @@ Details that are load-bearing:
 - **Pinpoints inherit as a pair, or not at all.** A bare `Ibid.` repeats the authority
   *and* the locator/pinpoint; `Ibid., para. 44` keeps the authority and states a new
   one. A new locator married to a stale paragraph list would report paragraphs the
-  footnote does not cite.
+  footnote does not cite. A number that could not be read ("Ibid. at 12") inherits
+  neither, and the pane says so.
+- **An authority inside a "(citing …)" bracket is not a target.** It is what the authority
+  meant is citing.
 - **`supra note n` refuses to point forward or at itself.** *Supra* means above.
 - **`Ibid.` is anchored to the start of its segment; `supra note n` is not.** The ibid
   tokens are short and common enough that scanning for them anywhere would eventually
@@ -1806,14 +1809,79 @@ before it was changed, the retrieval ones against the live service through `api/
   threw in `server.mjs`'s asynchronous handler, and Node exits on an unhandled rejection.
 - **A judgment of another date than the one cited.** The footnote's date is `statedDate` on the
   citation, the document's is `documentDate` on the preview, and the pane compares them, so
-  nothing more crosses the wire. Over the corpus: 1,203 dates read, none of a year its ECLI
-  contradicts without `drafting` saying so; 371 could be held against a cached judgment, and
-  all 371 agree. A date written after the identifier ("(Jan. 26, 2022)") is not read.
+  nothing more crosses the wire. A date written after the identifier ("(Jan. 26, 2022)") is
+  not read. What this page first said of it, that 371 dates had been compared and all agreed,
+  was wrong: the next section has the figures.
 - **An ECLI that EUR-Lex does not hold** is named (`ecliNotFound`) where the case number found
   the document instead.
 - **The German `f.`** is the paragraph and the one following: "paras 173 f." is 173 and 174.
   `Rn.` and `Rz.`, which German drafting writes before it, are still not read as pinpoints.
 - `eslint .` read the checkouts under `.claude/worktrees/` and failed `npm run verify` on them.
+
+### The code review of that change, 30 December 2026
+
+The commit above was reviewed, and it had added wrong readings of its own. Fifteen findings were
+fixed: twelve it had caused or made worse, and three older ones. Each was reproduced first, then
+checked on 95 real documents (the corpus, and the 37 consultation replies it leaves out), old
+reading against new, and live through `api/server.mjs`, except where it says otherwise.
+
+Which passage:
+
+- **A paragraph written after its article is the article's.** "Art. 28 para. 3 GDPR" opened
+  recital 3, an act's own numbered paragraphs being its recitals. It is Article 28(3). "Art. 6
+  para. 1 f." shows the whole of Article 6, because it can mean Article 6(1)(f) or paragraphs 1
+  and 2 (`fromProvisionBefore`).
+- **"Art. 5 f." is Articles 5 and 6**, where the pane showed Article 5 alone. The `f.` counts
+  only after a space, and never as the start of "f.n. 3". A range of articles is no longer cut
+  where a chapter begins inside it (Articles 4–5 of the DMA).
+- **A list of paragraphs stops at a date.** "paragraph 149, and 27 April 1994, Almelo" opened
+  AKZO at a paragraph 27.
+- **"paragraph 71 above" is the citing document's own paragraph.** "Hoffmann-La Roche, paragraph
+  71 above, paragraph 89" opened paragraph 71. The General Court's Intel judgment has 73
+  citations of this form (`OWN_PARAGRAPH`).
+- **A number after `Ibid.` that is not read as a pinpoint** ("Ibid. at 12", "Ibid., Rz. 12") is
+  said to be unread, and the document is shown from its beginning. The paragraph of the footnote
+  above was shown as the one cited (`backReference.unreadPinpoint`).
+
+Which document:
+
+- **The words before a citation say what it is, and those after it only where there are none**,
+  each as far as the next authority (`documentTypeNear`). The nearest on either side used to win,
+  so "Judgment of 11 September 2014, MasterCard …, C-382/12 P, para. 166. See also … the Opinion
+  in Google Shopping" opened point 166 of the Opinion.
+- **"Opinion of 9 December 2021, …, C-377/20" is an Advocate General's**, and opened the
+  judgment. "A reasoned opinion of 5 October 2017" is the Commission's, and still does not count
+  (`DATED_OPINION`).
+- **`Id.` never means an authority in a "(citing …)" bracket.** After "Id. ¶ 26 (citing Case
+  C-62/86, AKZO …)", where `Id.` is a paper Ibid does not read, five footnotes opened AKZO. They
+  are now reported as unresolved.
+- **The other numbers of a joined case go with its CELEX** into `Ibid.` and short forms. Without
+  them `Ibid.` gave a link where the footnote above had opened the paragraph.
+
+Warnings that were false:
+
+- **A date is compared only where it is this citation's own.** Five of the eleven warnings in the
+  corpus came from one misdated footnote, handed on to every later one. A date that is no EU
+  court's (a reasoned opinion's, a national judgment's, an agreement's) or another decision's,
+  named in between, is not taken either (`courtDateBefore`). A short form that writes no date
+  still carries the last one the document gave, and the note says it is the document's.
+- **The notes call an ECLI the footnote's only where the footnote writes it**, and say that the
+  case number found the document only where it did.
+- **`ecliNotFound` is set only where CELLAR answered that it has never heard of the ECLI.** Where
+  it holds the ECLI with no English or French text, the preview has `ecliUnread` instead, and a
+  request that failed gives neither. These last two are checked with stubs only: no real ECLI
+  without either language was found.
+
+And **an answer built on something missing is not kept**: one with either of those two fields,
+after a failed request, or with a failed translation. It was repeated until the server
+restarted, long after EUR-Lex had recovered.
+
+The dates, measured again over the corpus: 1,147 citations carry one, and 621 could be held
+against a judgment kept on this machine. 617 agree. The other 4 are the documents' own mistakes,
+two reported by the date note and two by `drafting`.
+
+Older, found on the way and not changed: a short form introduced as an Opinion opens the
+judgment. It is item 5 of "Recommended next implementation work".
 
 ### Known issue: in desktop Word only a highlighted selection reaches the pane
 
@@ -1993,7 +2061,7 @@ Then sideload `addin/manifest.xml` in Word and open the sample document. Select 
 2. Add explicit Commission-family classification (competition, state aid, merger, infringement) from citation context, then route each family to the appropriate official register. The current generic Commission adapter is intentionally conservative. **Note before starting: routing will not get you the decision text.** See "Why a competition decision is a link and not a passage" below — that was measured, and the answer changes what this item is worth.
 3. Extend the task-pane tests. The runner covers the presentation logic, the confirmation flow, the success state with each language outcome, the cursor-following code (through the Word stub), and the cache warming. The retrieval-error state is now exercised for an unreachable server and for a failure arriving after the reviewer has moved on; an error *status* from the API (`502`, or the Vite proxy's `500` for a stopped API) still is not.
 4. Replace the per-process document cache and rate limiting with shared, observable infrastructure before horizontal scaling. The store is behind a four-method `DocumentStore` interface (`api/src/document-store.ts`), so a shared backend is a third implementation of it rather than a change to the resolver.
-5. Broaden `documentTypeNear` in `shared/src/index.ts` if real documents surface more opinion/order phrasings than the current signal set (English "Opinion of [the] Advocate General" / "Order of the [General] Court", French "conclusions de l'avocat général" / "ordonnance"). Missing a signal is safe — it only causes an unnecessary fetch attempt that 404s and falls back to the link — but it is worth tightening once real client documents are seen.
+5. **Read the document word in front of a short form.** "My Opinion in L’Oréal and Others, point 155" and "Opinion of Advocate General Kokott in Satakunnan Markkinapörssi and Satamedia, point 38", both in the Opinion in Google Spain, open the *judgment* at that number with nothing to say so. A short form takes the type of the citation that defined it, and `documentTypeNear` is asked only about citations in full. Four such footnotes in 95 documents, each a wrong document. Beyond that, broaden `documentTypeNear` if real documents surface more opinion or order phrasings than its signals cover. Missing one is not safe, as this item used to say: the derived CELEX is then the judgment's, and the judgment opens.
 6. ~~Fix the joined-case CELEX gap.~~ **Done, and the diagnosis in this list was wrong** — see "The joined-case gap is not a language gap" below.
 7. ~~Verify the served language rather than assuming it.~~ **Done** — see "Reading the language off the document" below.
 8. ~~Clean up the legislation title heuristic.~~ **Done, and it was not cosmetic** — see "The title line, and the letters underneath it" below.

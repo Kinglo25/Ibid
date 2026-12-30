@@ -217,10 +217,17 @@ export type SourcePreview = {
    */
   documentDate?: string;
   /**
-   * The footnote's ECLI, where EUR-Lex holds nothing under it and the document shown was
-   * found by the case number instead.
+   * The footnote's ECLI, where EUR-Lex was asked for it and holds nothing under it, and the
+   * document shown was found by the case number instead.
    */
   ecliNotFound?: string;
+  /**
+   * The footnote's ECLI, where EUR-Lex holds a document under it with no English or French text
+   * to show, and the document shown was found by the case number instead. That can be another
+   * decision in the case, which is why it is said; the ECLI is not a mistake, which is why it
+   * is not `ecliNotFound`. Never both.
+   */
+  ecliUnread?: string;
 };
 
 export type ResolveOptions = {
@@ -863,8 +870,11 @@ function extractLegislativeLocator(html: string, locator?: EuLookup['locator'], 
   if (!sliced) return documentOpening(html, true);
   // Up to the next chapter, section or title: the last article of a chapter ran on into the
   // next one's heading ("… CHAPTER II GATEKEEPERS").
-  const division = DIVISION_HEADING.exec(sliced.slice(1));
-  const articleHtml = division ? sliced.slice(0, division.index + 1) : sliced;
+  // Looked for after the last article cited: a chapter can begin between the two of "Articles
+  // 4–5", and the second was cut off with it while the label still named both.
+  const last = locator.end ? [...sliced.matchAll(ARTICLE_HEADING)].at(-1)?.index ?? 0 : 0;
+  const division = DIVISION_HEADING.exec(sliced.slice(last + 1));
+  const articleHtml = division ? sliced.slice(0, last + 1 + division.index) : sliced;
   if (locator.paragraph) {
     // A paragraph is "2." at the head of its text; the Official Journal's definitions and
     // numbered points are "(11)" alone in a cell, and "Article 4(11)" of the GDPR showed all
@@ -1133,10 +1143,12 @@ function sharingTheirYear(list: string): string[] {
  * Whether a court document's opening names the case the footnote named: every word of four
  * letters or more in the name, found in the heading. "Paint Graphos" is in "Ministero
  * dell’Economia e delle Finanze v Paint Graphos Soc. coop. arl".
+ *
+ * "and Others" is not part of the name: it stands for parties the heading lists one by one.
  */
 function headingNames(html: string, caseName: string): boolean {
   const opening = decodeHtml(html.slice(0, 60_000)).slice(0, 6_000).toLowerCase();
-  const words = caseName.toLowerCase().match(/\p{L}{4,}/gu) ?? [];
+  const words = (caseName.toLowerCase().match(/\p{L}{4,}/gu) ?? []).filter((word) => !/^(?:others|another|autres)$/.test(word));
   return words.length > 0 && words.every((word) => opening.includes(word));
 }
 
@@ -1778,7 +1790,18 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
    * and the CELEX URL for it `404`s. The preview links wherever the reader is told the text
    * came from, so this has to be the URL that answered rather than the one first tried.
    */
-  type LoadedDocument = { html: string; language: SourceLanguage; verifiedAt: number; url: string };
+  type LoadedDocument = {
+    html: string; language: SourceLanguage; verifiedAt: number; url: string;
+    /** Set where the ECLI was asked and gave no document, and another identifier found this one. */
+    byEcli?: Absence;
+  };
+
+  /**
+   * What asking CELLAR by one identifier came to where it gave no document: it has never heard
+   * of the identifier, or it holds something under it that none of the renditions asked for is.
+   * They are told apart because only the first is said of a footnote's ECLI as a fact about it.
+   */
+  type Absence = 'unknown' | 'unread';
 
   const BOT_PAGE = 'EUR-Lex/CELLAR did not return a recognisable document (possibly a bot-verification page).';
 
@@ -1860,7 +1883,7 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
   /**
    * Finds the rendition CELLAR actually holds, when nothing is held locally to confirm.
    *
-   * Returns `undefined` when every rendition answered `404` — meaning this identifier
+   * Returns an `Absence` when every rendition answered `404` — meaning this identifier
    * yields nothing, and the caller should try the next one it has. Any other status throws,
    * because a different identifier will not fix a server that is failing for another
    * reason: the same rule the rendition chain follows, applied one level up.
@@ -1877,7 +1900,7 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
     return items.length === 1 ? items[0][1].replace(/^http:/, 'https:') : undefined;
   }
 
-  async function probeCellar(target: CellarTarget, renditions: readonly Rendition[]): Promise<LoadedDocument | undefined> {
+  async function probeCellar(target: CellarTarget, renditions: readonly Rendition[]): Promise<LoadedDocument | Absence> {
     // A server error on one rendition is that rendition's, not the document's: CELLAR answers
     // the English of the General Court's Tele Columbus judgment (EU:T:2024:816) with a `500`
     // ("String index out of range") and its French with the text, and giving up at the first
@@ -1885,25 +1908,26 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
     // is kept, and reported only if no rendition answers.
     let failure: Error | undefined;
     for (const rendition of renditions) {
-      const response = await fetchEurLex(target.url, rendition);
+      let response = await fetchEurLex(target.url, rendition);
       if (response.status === 404) {
         // CELLAR has never heard of this identifier: no other rendition of it can exist,
         // and the three remaining probes would only spell out what this one already said.
-        if (NO_SUCH_DOCUMENT.test(await response.text().catch(() => ''))) return undefined;
+        if (NO_SUCH_DOCUMENT.test(await response.text().catch(() => ''))) return 'unknown';
         continue;
       }
       // CELLAR holding two manifestations of the document answers `300` with a list of them
       // rather than choosing: the General Court's Cisco judgment (62012TJ0079) is held as the
       // Reports' `ECR_…_EN_01.html` and as the `…ENG.xhtml` rendition, the same text twice.
       // The one in the format asked for is followed where there is exactly one; otherwise
-      // nothing is chosen, as before.
+      // nothing is chosen, as before. The file answers for itself from there: one that fails is a
+      // failure, below, and not a document CELLAR does not have. Taken for the second, a short
+      // outage on the ECLI's own file had the case number asked instead, and its document shown
+      // under a warning that EUR-Lex holds nothing under the ECLI.
       if (response.status === 300) {
         const chosen = manifestationFor(await response.text().catch(() => ''), rendition);
-        if (chosen) {
-          const followed = await fetchEurLex(chosen, rendition);
-          if (followed.ok) return acceptDocument(target, documentKey(target, rendition), rendition, followed);
-        }
-        continue;
+        if (!chosen) continue;
+        response = await fetchEurLex(chosen, rendition);
+        if (response.status === 404 || response.status === 300) continue;
       }
       // Only a plain `500`: a `502`, `503` or `504` is the service in trouble, not one
       // rendition, and asking it for three more would only add to the load.
@@ -1915,7 +1939,7 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
       return acceptDocument(target, documentKey(target, rendition), rendition, response);
     }
     if (failure) throw failure;
-    return undefined;
+    return 'unread';
   }
 
   /**
@@ -1987,8 +2011,8 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
     const named = targets[0]?.id === `ecli:${ecli}` ? targets[0] : undefined;
     if (named && !(await isHeld(named))) {
       const found = await onTheWire(() => probeCellar(named, renditionsFor(named.year)));
-      if (found) return found;
-      return loadHeldOrProbe(targets.slice(1));
+      if (typeof found !== 'string') return found;
+      return { ...await loadHeldOrProbe(targets.slice(1)), byEcli: found };
     }
     return loadHeldOrProbe(targets);
   }
@@ -1997,6 +2021,9 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
    * The same document in one language only, or nothing. Asked for where the preferred
    * language holds only a summary of a judgment and a paragraph of it was cited: the Court's
    * text in another language has that paragraph, and the summary never will.
+   *
+   * Throws where an identifier could not be asked and no other had it: "there is none" and
+   * "EUR-Lex did not answer" are not the same, and only the first is worth remembering.
    */
   async function loadCellarDocumentIn(language: SourceLanguage, celex: string, ecli?: string, alternatives?: readonly string[]): Promise<LoadedDocument | undefined> {
     const targets = cellarTargets(celex, ecli, alternatives);
@@ -2008,10 +2035,16 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
       }
     }
     return onTheWire(async () => {
+      let failure: unknown;
       for (const target of targets) {
-        const found = await probeCellar(target, inLanguage(target)).catch(() => undefined);
-        if (found) return found;
+        try {
+          const found = await probeCellar(target, inLanguage(target));
+          if (typeof found !== 'string') return found;
+        } catch (error) {
+          failure ??= error;
+        }
       }
+      if (failure) throw failure;
       return undefined;
     });
   }
@@ -2051,9 +2084,11 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
 
   /** Each identifier in turn, until one of them yields the document. */
   async function probeEveryTarget(targets: readonly CellarTarget[]): Promise<LoadedDocument> {
+    let byEcli: Absence | undefined;
     for (const target of targets) {
       const found = await probeCellar(target, renditionsFor(target.year));
-      if (found) return found;
+      if (typeof found !== 'string') return byEcli ? { ...found, byEcli } : found;
+      if (target.id.startsWith('ecli:')) byEcli = found;
     }
     throw new Error('EUR-Lex/CELLAR lookup failed (404).');
   }
@@ -2096,10 +2131,16 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
     const cached = previewCache.get(key);
     if (cached) return cached;
 
-    let { html, language, verifiedAt, url } = await loadCellarDocument(celex, lookup.ecli, lookup.alternativeCelexes);
-    // Read here, before a French text or another case's document can take this one's place:
-    // the ECLI is always asked first, so an answer from any other address means it had none.
-    const ecliNotFound = lookup.ecli && url !== ecliUrl(lookup.ecli, cellarBaseUrl) ? lookup.ecli : undefined;
+    // Read here, before a French text or another case's document can take this one's place. Only
+    // what CELLAR said when it was asked by the ECLI: that the document came from another address
+    // is no evidence of it, since a gateway may offer no address to ask by ECLI at all.
+    const loaded = await loadCellarDocument(celex, lookup.ecli, lookup.alternativeCelexes);
+    let { html, language, verifiedAt, url } = loaded;
+    const ecliNotFound = loaded.byEcli === 'unknown' ? lookup.ecli : undefined;
+    const ecliUnread = loaded.byEcli === 'unread' ? lookup.ecli : undefined;
+    // Whether something this answer rests on could not be asked for. See the end.
+    let incomplete = false;
+    const unanswered = () => { incomplete = true; return undefined; };
 
     // Judgments and legislative acts use different paragraph-numbering
     // markup (see sliceByHeadingAnchor), so they need different extraction —
@@ -2119,7 +2160,7 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
     // the same terms as above. A paragraph the judgment does not have is in neither, and the
     // opening stands.
     if ((caseLaw?.passage === 'summary' || (caseLaw?.passage === 'opening' && hasUnnumberedGrounds(html))) && lookup.locator?.kind === 'point' && language !== 'fr' && preferredLanguages.includes('fr')) {
-      const french = await loadCellarDocumentIn('fr', celex, lookup.ecli, lookup.alternativeCelexes).catch(() => undefined);
+      const french = await loadCellarDocumentIn('fr', celex, lookup.ecli, lookup.alternativeCelexes).catch(unanswered);
       const frenchLaw = french ? extractJudgmentPoint(french.html, lookup) : undefined;
       if (french && frenchLaw?.passage === 'cited') ({ html, language, verifiedAt, url, caseLaw } = { ...french, caseLaw: frenchLaw });
     }
@@ -2133,7 +2174,7 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
     if (caseLaw && lookup.ecli && lookup.caseNumber && lookup.caseName) {
       const byEcli = caseNumbersIn(html);
       if (byEcli.length && !byEcli.some((number) => caseKey(number) === caseKey(lookup.caseNumber!))) {
-        const byNumber = await loadCellarDocument(celex, undefined, lookup.alternativeCelexes).catch(() => undefined);
+        const byNumber = await loadCellarDocument(celex, undefined, lookup.alternativeCelexes).catch(unanswered);
         if (byNumber && caseNumbersIn(byNumber.html).some((number) => caseKey(number) === caseKey(lookup.caseNumber!))
             && headingNames(byNumber.html, lookup.caseName)) {
           ({ html, language, verifiedAt, url } = byNumber);
@@ -2159,7 +2200,7 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
           title: describeDocument(differs ? { ...lookup, documentType: differs } : lookup), ...caseLaw,
           ...(differs ? { documentType: differs } : {}), ...(caseMismatch ? { caseMismatch } : {}),
           ...(ecliOfAnotherCase ? { ecliOfAnotherCase } : {}),
-          ...(documentDate ? { documentDate } : {}), ...(ecliNotFound ? { ecliNotFound } : {}),
+          ...(documentDate ? { documentDate } : {}), ...(ecliNotFound ? { ecliNotFound } : {}), ...(ecliUnread ? { ecliUnread } : {}),
           url, source, locator: locatorLabel(lookup), language,
           // The grounds this document does not contain, on the service that has them. Only
           // here: everywhere else `url` already leads to the whole text, and a second link
@@ -2174,7 +2215,11 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
           ...extractLegislativeLocator(html, lookup.locator, lookup.paragraphs), url, source, locator: locatorLabel(lookup), language,
         };
     const preview = await translateIfNeeded({ ...base, verifiedAt: new Date(verifiedAt).toISOString() });
-    rememberPreview(key, preview);
+    // An answer kept is given to everyone who asks after, for as long as the server runs. One
+    // that rests on something EUR-Lex did not have, or a request that failed, is true of now: it
+    // said that an ECLI was unknown, or that only a summary was published, long after it was not.
+    const untranslated = Boolean(options.translate) && preview.language === 'fr' && !preview.translation;
+    if (!ecliNotFound && !ecliUnread && !incomplete && !untranslated) rememberPreview(key, preview);
     return preview;
   }
 
