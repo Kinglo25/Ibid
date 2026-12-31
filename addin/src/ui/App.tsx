@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { citedAuthorities, getCitationContextsForFootnotes, reresolveBackReferences, PREVIEW_FOOTNOTES, type CitationCandidate, type CitationContext } from '../../../shared/src';
 import { prefetchStatus, prefetchTargets, startConfirmations, startPrefetch, type Confirmations, type PrefetchProgress, type Prefetcher } from './prefetch';
 import {
-  candidateKey, candidateLabel, citationKey, confirmationKey, curiaSearchUrl,
+  candidateKey, candidateLabel, citationKey, confirmationKey, confirmedAs, curiaSearchUrl, passageCited,
   autoSelectable, bodyProseLines, inlineFootnotesInBody, INLINE_NOTE_CEILING, INLINE_NOTE_FLOOR, INLINE_NOTE_SHAPE, needsReview, officialSourceUrl, parentheticalsInBody,
   courtDocumentNotes, documentTypeNote, draftingNotes, excerptPassages, followingNote, numberMismatchNote, outstandingNote, repeatedNote, resolutionNote, sourceChanged, toReviewFootnotes, unlocatedNote, type NumberMismatch,
   unresolvedMessage, verificationNote, type ReviewFootnote,
@@ -360,7 +360,7 @@ function meaningsOf(texts: readonly string[]): string[] {
   if (held) return held;
   const meanings = getCitationContextsForFootnotes(texts).map((citations, index) => JSON.stringify(citations.map((citation) =>
     citation.status === 'resolved'
-      ? [citation.source, citation.celex ?? citation.ecli ?? citation.caseNumber ?? citation.value, citation.locator?.start, citation.pinpoint?.paragraphs]
+      ? passageCited(citation)
       : ['unresolved', index])));
   meaningCache.set(texts, meanings);
   return meanings;
@@ -711,7 +711,9 @@ async function resolveSource(citation: CitationContext, signal?: AbortSignal, co
  * whether the words in front of them are the Court's or a machine's. So a translated
  * passage is labelled and the official version is one click away; a French passage shown
  * untranslated is labelled too, because a reader expecting English should be told why they
- * did not get it rather than left to work it out. Where the excerpt is the published
+ * did not get it rather than left to work it out. There can be several reasons — no English was
+ * published, it is a summary without the paragraph or a text without its numbers, or EUR-Lex
+ * failed on it — so the sentence says only what is true of them all. Where the excerpt is the published
  * English text this renders nothing at all — that is the case that needs no explaining.
  */
 function SourceLanguageNote({ document }: { document: ReviewDocument }) {
@@ -723,7 +725,7 @@ function SourceLanguageNote({ document }: { document: ReviewDocument }) {
     </p>;
   }
   if (document.language && document.language !== 'en') {
-    return <p className="source-note">Published only in French. Shown in the official language.</p>;
+    return <p className="source-note">This is the official French text: EUR-Lex gave no English text to show this passage from.</p>;
   }
   return null;
 }
@@ -1038,9 +1040,7 @@ export default function App() {
     if (!selected) return;
     const turn = ++selection.current;
     setConfirmations((current) => ({ ...current, [confirmationKey(selected.citation, selected.footnote.id)]: candidate }));
-    const confirmed: CitationContext = {
-      ...selected.citation, ...candidate, status: 'resolved', resolutionMethod: 'user_confirmed', candidates: undefined,
-    };
+    const confirmed = confirmedAs(selected.citation, candidate);
     setSelected({ citation: confirmed, footnote: selected.footnote });
     setReview({ kind: 'loading' });
     try {
@@ -1203,7 +1203,7 @@ export default function App() {
     () => reresolveBackReferences(detected.map((citations, index) => citations.map((citation) => {
       if (citation.status === 'resolved') return citation;
       const confirmed = confirmations[confirmationKey(citation, footnotes[index].id)];
-      return confirmed ? { ...citation, ...confirmed, status: 'resolved' as const, resolutionMethod: 'user_confirmed' as const, candidates: undefined } : citation;
+      return confirmed ? confirmedAs(citation, confirmed) : citation;
     }))),
     [detected, confirmations, footnotes],
   );

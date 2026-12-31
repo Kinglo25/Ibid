@@ -356,6 +356,7 @@ official source, and what never leaves the workstation.</p>
   <div><span>Audience</span>Information security review</div>
   <div><span>Subject</span>Ibid, a Word task-pane add-in</div>
   <div><span>Verifiability</span>Every claim cites the source that proves it</div>
+  <div><span>Version described</span>20 August 2026, commit e54a303. The code has changed since: docs/DATA-FLOW.md describes it as it stands</div>
 </div>
 
 <div class="findings">
@@ -703,7 +704,7 @@ grep -n "Content-Security-Policy" addin/index.html      <span class="c"># no hit
 grep -n "request.headers" api/server.mjs                <span class="c"># origin and host only (point 1)</span>
 sed -n '/function cellarUrl/,/^}/p' api/src/index.ts    <span class="c"># encodeURIComponent, fixed base</span></pre>
 
-  <p>The repository carries this note as <code>docs/DATA-FLOW.md</code>, alongside
+  <p>The repository keeps its own account up to date in <code>docs/DATA-FLOW.md</code>, alongside
   <code>docs/HOSTING.md</code> for deployment and for centralized distribution through the
   Microsoft 365 admin center. We are happy to walk a reviewer through the code directly.</p>
 </section>

@@ -23,6 +23,11 @@ export type StoredDocument = {
   etag?: string;
   lastModified?: string;
   fetchedAt: number;
+  /**
+   * For a text held in a language that is not the preferred one: when the preferred one was last
+   * asked for and was not there, or could not be read.
+   */
+  preferredAskedAt?: number;
 };
 
 export type DocumentStore = {
@@ -172,6 +177,7 @@ export function createFileDocumentStore(options: { directory?: string } & StoreL
         if (typeof parsed.html !== 'string' || typeof parsed.fetchedAt !== 'number') return undefined;
         const document: StoredDocument = {
           html: parsed.html, etag: parsed.etag, lastModified: parsed.lastModified, fetchedAt: parsed.fetchedAt,
+          ...(typeof parsed.preferredAskedAt === 'number' ? { preferredAskedAt: parsed.preferredAskedAt } : {}),
         };
         memory.set(key, document);
         return document;

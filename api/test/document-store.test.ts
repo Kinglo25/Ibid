@@ -75,6 +75,12 @@ describe('the persistent document store', () => {
     assert.equal(held?.etag, '"<p>Digital Rights Ireland</p>"', 'the validator is what makes the next lookup a 304');
   });
 
+  test('when the preferred language was last asked for is kept with the text standing in for it', async () => {
+    const directory = await scratch();
+    await createFileDocumentStore({ directory }).set('62020TJ0136:fr:text/html', { ...document('<p>Arrêt</p>'), preferredAskedAt: 7 });
+    assert.equal((await createFileDocumentStore({ directory }).get('62020TJ0136:fr:text/html'))?.preferredAskedAt, 7);
+  });
+
   test('a key it was not asked for is a miss, not another document', async () => {
     const directory = await scratch();
     const store = createFileDocumentStore({ directory });

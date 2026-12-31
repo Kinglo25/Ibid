@@ -1235,3 +1235,153 @@ describe('an authority mentioned inside "(citing …)"', () => {
     assert.deepEqual(only(again).citedIn, { footnote: 2, agrees: true });
   });
 });
+
+describe('a term that says what kind of document it names', () => {
+  test('"Opening Decision" is not the Treaty article cited just before it', () => {
+    // The Commission's Antin decision: eleven footnotes opened Article 108 TFEU as the decision
+    // they cite, each at a recital a Treaty article does not have.
+    const prose = 'By letter of 1 October 2014, the Commission informed Spain that it had decided to initiate the procedure laid down in Article 108(2) TFEU in respect of the Award (the ‘Opening Decision’).';
+    const inProse = detectCitationsAcrossFootnotes(['See Opening Decision, recital (88).', 'Ibid., recital (90).'], { definitions: [prose] });
+    const inNote = detectCitationsAcrossFootnotes([prose, 'See Opening Decision, recital (88).', 'Ibid., recital (90).']).slice(1);
+    for (const notes of [inProse, inNote]) {
+      assert.deepEqual(notes.flat().filter((found) => found.status === 'resolved'), []);
+      assert.equal(only(notes[1]).status, 'unresolved_not_found', 'and the Ibid. after it says so');
+    }
+  });
+
+  test('nor an act of another kind', () => {
+    const defined = (text: string, later: string) => at([text, later], 1).filter((found) => found.status === 'resolved').map((found) => found.celex);
+    assert.deepEqual(defined('Approved under Regulation (EU) 2015/1589 (the ‘Final Decision’).', 'Final Decision, recital 12.'), []);
+    assert.deepEqual(defined('Adopted under Article 103 TFEU (the ‘Damages Directive’).', 'Damages Directive, Article 5.'), []);
+    assert.deepEqual(defined('Adoptée au titre de l’article 108 TFUE (la « décision d’ouverture »).', 'Décision d’ouverture, considérant 12.'), []);
+  });
+
+  test('while an act\'s own name, and a court\'s "decision", are kept', () => {
+    const defined = (text: string, later: string) => only(at([text, later], 1)).celex;
+    assert.equal(defined('Regulation (EU) 2015/1589 (the ‘Procedural Regulation’).', 'Procedural Regulation, Article 6.'), '32015R1589');
+    assert.equal(defined('Commission Decision 2012/21/EU (the ‘SGEI Decision’).', 'SGEI Decision, Article 2.'), '32012D0021');
+    assert.equal(defined('Case C-26/62, van Gend en Loos (the ‘Van Gend decision’).', 'Van Gend decision, paragraph 5.'), '61962CJ0026');
+  });
+});
+
+describe('a case\'s short name after the word for one of its documents', () => {
+  const LOREAL = 'Judgment of 12 July 2011, L’Oréal and Others, C-324/09, EU:C:2011:474.';
+  const read = (citation: CitationMatch) => [citation.status, citation.documentType, citation.celex, citation.ecli, citation.locator?.start];
+
+  test('"my Opinion in L\'Oréal" is the Opinion, where the document cites only the judgment', () => {
+    // Jääskinen's opinion in Google Spain does this three times, and each opened the judgment.
+    for (const reference of ['See, in this respect, my opinion in L’Oréal and Others, points 54 et seq.', 'My Opinion in L’Oréal and Others, point 54.',
+      'Opinion of Advocate General Jääskinen in L’Oréal and Others, point 54.', 'Advocate General Jääskinen’s Opinion in L’Oréal and Others, point 54.',
+      'Opinion of Advocate General Jääskinen of 9 December 2010 in L’Oréal and Others, point 54.', 'Conclusions de l’avocat général Jääskinen dans l’affaire L’Oréal and Others, point 54.',
+      'Opinion of the Advocate General in L’Oréal and Others, point 54.', 'AG Jääskinen Opinion in L’Oréal and Others, point 54.', 'The Opinion delivered in L’Oréal and Others, point 54.',
+      'My Opinion in, inter alia, L’Oréal and Others, point 54.', 'Conclusions de l’avocat général M. Jääskinen sous l’arrêt L’Oréal and Others, point 54.', 'Conclusions dans l’affaire L’Oréal and Others, point 54.']) {
+      const found = only(at([LOREAL, reference], 1));
+      assert.deepEqual(read(found), ['resolved', 'opinion', '62009CC0324', undefined, 54], reference);
+      assert.notEqual(found.statedDate, '2011-07-12', 'and not dated as the judgment');
+    }
+    const joined = only(at(['Joined Cases C-293/12 and C-594/12 Digital Rights Ireland and Others, EU:C:2014:238.', 'Opinion of Advocate General Cruz Villalón in Digital Rights Ireland and Others, point 5.'], 1));
+    assert.deepEqual([...read(joined), joined.alternativeCelexes], ['resolved', 'opinion', '62012CC0293', undefined, 5, ['62012CC0594']]);
+  });
+
+  test('and a case known only from the table is proposed as the document named', () => {
+    // Nothing is fetched on a proposal, but confirming this one used to open the judgment.
+    const proposed = only(at(['Opinion of Advocate General Cruz Villalón in Digital Rights Ireland, point 5.'], 0));
+    assert.deepEqual([proposed.status, proposed.candidates?.map((candidate) => [candidate.celex, candidate.documentType])], ['unconfirmed_suggestion', [['62012CC0293', 'opinion']]]);
+    const judgment = only(at(['Judgment in Digital Rights Ireland, paragraph 5.'], 0));
+    assert.deepEqual(judgment.candidates?.map((candidate) => [candidate.celex, candidate.documentType]), [['62012CJ0293', 'judgment']]);
+  });
+
+  test('and the one the document cites itself, where it does', () => {
+    const notes = [LOREAL, 'Opinion of Advocate General Jääskinen in L’Oréal and Others, C-324/09, EU:C:2010:757.'];
+    assert.deepEqual(read(only(at([...notes, 'My Opinion in L’Oréal and Others, point 54.'], 2))), ['resolved', 'opinion', '62009CC0324', 'ECLI:EU:C:2010:757', 54]);
+    assert.deepEqual(read(only(at([...notes, 'Judgment in L’Oréal and Others, paragraph 54.'], 2))), ['resolved', 'judgment', '62009CJ0324', 'ECLI:EU:C:2011:474', 54]);
+    // Cited with its number in the same footnote, it is that citation and no second one.
+    assert.deepEqual(at(['Case C-377/20, Servizio Elettrico Nazionale (‘SEN’), paragraph 79.', 'Opinion of Advocate General Rantos in SEN, Case C-377/20, points 70 and 71.'], 1).map((found) => found.celex), ['62020CC0377']);
+  });
+
+  test('is unresolved where no document of that kind can be told', () => {
+    for (const reference of ['Order of the President of the General Court in Intel v Commission, paragraph 5.', 'Order of 5 May 2010, Intel v Commission, paragraph 5.',
+      'The order made in Intel v Commission, paragraph 5.', 'Ordonnance Intel v Commission, point 5.', 'The order for reference in Intel v Commission, paragraph 5.']) {
+      const orders = at(['Judgment of 12 June 2014, Intel v Commission, T-286/09, EU:T:2014:547.', reference], 1);
+      assert.deepEqual([only(orders).status, only(orders).celex, only(orders).otherDocument], ['unresolved_not_found', undefined, 'order'], reference);
+      // The same after another citation: what follows a semicolon opens with a space, and the
+      // word was then not read as opening it.
+      const [, listed] = at(['Judgment of 12 June 2014, Intel v Commission, T-286/09, EU:T:2014:547.', `Case C-236/08 Google France, paragraph 5; ${reference}`], 1);
+      assert.deepEqual([listed.status, listed.otherDocument], ['unresolved_not_found', 'order'], reference);
+    }
+    const opinions = at(['Judgment of 12 June 2014, Intel v Commission, T-286/09, EU:T:2014:547.', 'Opinion of Advocate General Wahl in Intel v Commission, point 5.'], 1);
+    assert.deepEqual([only(opinions).status, only(opinions).celex, only(opinions).otherDocument], ['unresolved_not_found', undefined, 'opinion']);
+  });
+
+  test('is the Opinion or the judgment where only an Advocate General is named, and neither is chosen', () => {
+    // "the minimum threshold proposed by AG Wahl in Intel" is in Google's reply to the 2024 draft
+    // guidelines. "The Court followed AG Wahl in Intel, paragraph 138" is the judgment, in the same words.
+    const offered = (found: CitationMatch) => [found.status, found.otherDocument, found.candidates?.map((candidate) => candidate.celex), found.pinpoint?.paragraphs[0]];
+    for (const reference of ['See Advocate General Jääskinen in L’Oréal and Others, point 54.', 'As AG Jääskinen explained in L’Oréal and Others, point 54.', 'As the Advocate General noted in L’Oréal and Others, point 54.',
+      'The Court did not follow its Advocate General in L’Oréal and Others, paragraph 54.', 'Jääskinen AG in L’Oréal and Others, point 54.', 'Comme l’avocat général M. Jääskinen l’a relevé dans l’affaire L’Oréal and Others, point 54.']) {
+      assert.deepEqual(offered(only(at([LOREAL, reference], 1))), ['unresolved_ambiguous', 'opinion', ['62009CC0324', '62009CJ0324'], 54], reference);
+    }
+    const known = only(at(['As AG Cruz Villalón explained in Digital Rights Ireland, point 54.'], 0));
+    assert.deepEqual(offered(known), ['unresolved_ambiguous', 'opinion', ['62012CC0293', '62012CJ0293'], 54]);
+    // Settled where the document says more: it cites the Opinion alone, or the General Court's judgment, which had none.
+    const opinion = 'Opinion of Advocate General Jääskinen in L’Oréal and Others, C-324/09, EU:C:2010:757.';
+    assert.deepEqual(read(only(at([opinion, 'As AG Jääskinen explained in L’Oréal and Others, point 54.'], 1))), ['resolved', 'opinion', '62009CC0324', 'ECLI:EU:C:2010:757', 54]);
+    const [appealed] = at(['Judgment of 12 June 2014, Intel v Commission, T-286/09, EU:T:2014:547.', 'AG Wahl in Intel v Commission, point 54.'], 1);
+    assert.deepEqual(offered(appealed), ['unresolved_not_found', 'opinion', undefined, 54]);
+  });
+
+  test('is the judgment where the word is someone else\'s, or not beside the name', () => {
+    for (const reference of ['Contrary to the Advisory Committee’s opinion, L’Oréal and Others, paragraph 54, holds so.', 'In my opinion L’Oréal and Others, paragraph 54, settles it.', 'L’Oréal and Others, paragraph 54.',
+      'A different opinion in L’Oréal and Others, paragraph 54.', 'The new legal order in L’Oréal and Others, paragraph 54.', 'They are taken in that order in L’Oréal and Others, paragraph 54.',
+      'The Opinion of Advocate General Jääskinen and the judgment in L’Oréal and Others, paragraph 54.', 'Les conclusions de la Commission dans l’affaire L’Oréal and Others, point 54.',
+      'Contrary to the Advocate General, L’Oréal and Others, paragraph 54, holds so.', 'So the Advocate General. In L’Oréal and Others, paragraph 54, it is left open.', 'The clause used by Hilti AG was unlike that in L’Oréal and Others, paragraph 54.']) {
+      assert.deepEqual(read(only(at([LOREAL, reference], 1))), ['resolved', 'judgment', '62009CJ0324', 'ECLI:EU:C:2011:474', 54], reference);
+    }
+  });
+});
+
+describe('two decisions given in one case under one number', () => {
+  const read = (citation: CitationMatch) => [citation.celex, citation.ecli, citation.statedDate];
+
+  test('and a year that is only mistyped costs a citation nothing', () => {
+    // The ECLI is all there is to open this one by, and the footnote gives it beside the wrong year twice.
+    const akzo = 'Judgment of 14 September 2021, Akzo Nobel Chemicals v Commission, EU:C:2010:512, paragraph 40.';
+    assert.equal(only(at([akzo, akzo, 'Akzo Nobel Chemicals v Commission, paragraph 42.'], 2)).ecli, 'ECLI:EU:C:2010:512');
+  });
+
+  test('do not lend each other their ECLI', () => {
+    // Judged again after the appeal: the second footnote opened the other judgment by its ECLI.
+    assert.deepEqual(read(only(at(['Judgment of 26 January 2022, Intel v Commission, T-286/09, EU:T:2022:19, paragraph 5.', 'Judgment of 12 June 2014, Intel v Commission, T-286/09, paragraph 100.'], 1))),
+      ['62009TJ0286', undefined, '2014-06-12']);
+    assert.deepEqual(read(only(at(['Judgment of 12 June 2014, Intel v Commission, T-286/09, EU:T:2014:547, paragraph 5.', 'Judgment of 26 January 2022, Intel v Commission, T-286/09, paragraph 100.'], 1))),
+      ['62009TJ0286', undefined, '2022-01-26']);
+  });
+
+  test('while the same decision is given its ECLI, dated or not', () => {
+    const first = 'Judgment of 12 June 2014, Intel v Commission, T-286/09, EU:T:2014:547, paragraph 5.';
+    assert.equal(only(at([first, 'Judgment of 12 June 2014, Intel v Commission, T-286/09, paragraph 100.'], 1)).ecli, 'ECLI:EU:T:2014:547');
+    assert.equal(only(at([first, 'Case T-286/09, Intel v Commission, paragraph 100.'], 1)).ecli, 'ECLI:EU:T:2014:547');
+  });
+});
+
+describe('the kind of document another footnote states', () => {
+  test('is that document\'s, and not every citation\'s of the case', () => {
+    // "The footnote calls this an Advocate General's Opinion" was shown over the judgment, for a
+    // footnote that calls it nothing of the kind.
+    const notes = detectCitationsAcrossFootnotes([
+      'Opinion of Advocate General Mazák in Case C-549/10 P Tomra Systems and Others v Commission, point 10.',
+      'Case C-549/10 P Tomra Systems and Others v Commission, EU:C:2012:221, paragraph 80.', 'Case C-549/10 P, paragraph 81.',
+    ]);
+    assert.deepEqual(notes.slice(1).map((note) => [only(note).documentType, only(note).documentTypeStated, only(note).celex]), [['judgment', undefined, '62010CJ0549'], ['judgment', undefined, '62010CJ0549']]);
+  });
+});
+
+describe('the date of a decision the reviewer picks by hand', () => {
+  test('goes with it, so the document shown can be held against it', () => {
+    assert.deepEqual(citedAuthorities(detectCitationsAcrossFootnotes(['Judgment of 12 June 2014, Intel v Commission, T-286/09, paragraph 100.'])).map((candidate) => candidate.statedDate), ['2014-06-12']);
+    const [, , ambiguous] = detectCitationsAcrossFootnotes([
+      'Judgment of 6 October 2015, Schrems v Data Protection Commissioner, C-362/14.', 'Judgment of 16 July 2020, Data Protection Commissioner v Facebook Ireland and Schrems, C-311/18.', 'Schrems, paragraph 94.',
+    ]);
+    assert.deepEqual(only(ambiguous).candidates?.map((candidate) => candidate.statedDate), ['2015-10-06', '2020-07-16']);
+  });
+});

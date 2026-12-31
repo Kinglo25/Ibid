@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { detectCitationsAcrossFootnotes, getCitationContextsForFootnotes, type CitationContext } from '../../shared/src/index.ts';
-import { autoSelectable, bodyProseLines, candidateKey, candidateLabel, caseMismatchNote, confirmationKey, courtDocumentNotes, documentDateNote, ecliNotFoundNote, ecliOfAnotherCaseNote, documentTypeNote, draftingNotes, excerptPassages, followingNote, inlineFootnotesInBody, needsReview, numberMismatchNote, officialSourceUrl, outstandingNote, parentheticalsInBody, repeatedNote, resolutionNote, sourceChanged, toReviewFootnotes, unlocatedNote, unresolvedMessage, verificationNote } from '../src/ui/citation-view.ts';
+import { autoSelectable, bodyProseLines, candidateKey, candidateLabel, caseMismatchNote, confirmationKey, confirmedAs, courtDocumentNotes, documentDateNote, ecliNotFoundNote, ecliOfAnotherCaseNote, documentTypeNote, draftingNotes, excerptPassages, followingNote, inlineFootnotesInBody, needsReview, numberMismatchNote, officialSourceUrl, outstandingNote, parentheticalsInBody, passageCited, repeatedNote, resolutionNote, sourceChanged, toReviewFootnotes, unlocatedNote, unresolvedMessage, verificationNote } from '../src/ui/citation-view.ts';
 
 const context = (footnotes: string[], index: number): CitationContext[] => getCitationContextsForFootnotes(footnotes)[index];
 const one = (footnotes: string[], index: number): CitationContext => {
@@ -59,6 +59,26 @@ describe('confirmation scope', () => {
     assert.equal(confirmationKey(third, 'footnote-3'), confirmationKey(fourth, 'footnote-4'));
   });
 
+  test('a name settled is not settled where it stands for another document', () => {
+    // Choosing the judgment for "Intel" answered "Intel, recital 920" with the judgment's
+    // paragraph 920, and "Order of the President of the Court in Intel" with the judgment too.
+    const JUDGMENTS = ['Judgment of 12 June 2014, Intel v Commission, T-286/09, EU:T:2014:547.', 'Judgment of 6 September 2017, Intel v Commission, C-413/14 P, EU:C:2017:632.'];
+    const key = (reference: string, footnote = 'footnote-3') => confirmationKey(one([...JUDGMENTS, reference], 2), footnote);
+    assert.equal(key('Intel, para. 5.'), key('Intel, para. 9.', 'footnote-8'));
+    assert.notEqual(key('Intel, para. 5.'), key('Intel, recital 920.'));
+    assert.equal(key('Intel, recital 920.'), key('Intel, recital 5.', 'footnote-8'));
+    assert.notEqual(key('Intel, para. 5.'), key('Order of the President of the Court in Intel, para. 4.'));
+    // A case can hold several orders, so one of them settled says nothing of the next.
+    assert.notEqual(key('Order of the President of the Court in Intel, para. 4.'), key('Order of the President of the Court in Intel, para. 4.', 'footnote-8'));
+  });
+
+  test('nor is a judgment suggested for a name settled by choosing its Opinion', () => {
+    const opinion = one(['Opinion of Advocate General Cruz Villalón in Digital Rights Ireland, point 5.'], 0);
+    const judgment = one(['Digital Rights Ireland, paragraph 5.'], 0);
+    assert.deepEqual([opinion, judgment].map((citation) => citation.candidates?.[0].documentType), ['opinion', 'judgment']);
+    assert.notEqual(confirmationKey(opinion, 'footnote-1'), confirmationKey(judgment, 'footnote-1'));
+  });
+
   test('a back-reference is settled only where it stands', () => {
     // The bug this exists to prevent: two `Ibid.` spelled identically, meaning different
     // authorities. Sharing a key would apply one reviewer's decision to both.
@@ -113,6 +133,41 @@ describe('what the reviewer is told about a resolution', () => {
   });
 });
 
+describe('whether two footnotes that read the same cite the same passage', () => {
+  const after = (lead: string, reference = 'Ibid.') => passageCited(one([lead, reference], 1));
+  const JUDGMENT_2014 = 'Judgment of 12 June 2014, Intel v Commission, T-286/09, EU:T:2014:547, paragraph 100.';
+
+  test('they do after the same passage of the same document', () => {
+    assert.equal(after(JUDGMENT_2014), after(`See ${JUDGMENT_2014}`));
+    assert.equal(after('Article 6(1)(a) of Regulation (EU) 2016/679.'), after('GDPR, Article 6(1)(a) – Regulation (EU) 2016/679, Article 6(1)(a).'));
+  });
+
+  test('and do not after another judgment given under the number, or another passage', () => {
+    // Told apart by the ECLI, the date or the letter alone, each of these showed the other's
+    // passage with the cursor on it: T-286/09 was decided in 2014 and again in 2022.
+    assert.notEqual(after(JUDGMENT_2014), after('Judgment of 26 January 2022, Intel v Commission, T-286/09, EU:T:2022:19, paragraph 100.'));
+    assert.notEqual(after('Judgment of 12 June 2014, Intel v Commission, T-286/09, paragraph 100.'), after('Judgment of 26 January 2022, Intel v Commission, T-286/09, paragraph 100.'));
+    assert.notEqual(after('Article 6(1)(a) of Regulation (EU) 2016/679.'), after('Article 6(1)(f) of Regulation (EU) 2016/679.'));
+    assert.notEqual(after('Article 6(1) of Regulation (EU) 2016/679.'), after('Article 6(4) of Regulation (EU) 2016/679.'));
+    assert.notEqual(after(JUDGMENT_2014), after(JUDGMENT_2014.replace('paragraph 100', 'paragraphs 100 and 103')));
+    assert.notEqual(after(JUDGMENT_2014), after(JUDGMENT_2014.replace('paragraph 100', 'paragraphs 100 et seq')));
+  });
+});
+
+describe('a short form confirmed by hand', () => {
+  test('takes what was chosen, and keeps the date its own footnote gives', () => {
+    // Choosing the judgment of 2014 for "Intel, judgment of 26 January 2022" put that judgment's
+    // date on the footnote, and the one sign that another was meant went with it.
+    const citation = { ...one(['Judgment of 12 June 2014, Intel v Commission, T-286/09.', 'Intel, para. 5.'], 1), statedDate: '2022-01-26' };
+    const candidate = { label: 'General Court judgment', source: 'curia' as const, celex: '62009TJ0286', caseNumber: 'T-286/09', statedDate: '2014-06-12' };
+    const confirmed = confirmedAs(citation, candidate);
+    assert.deepEqual([confirmed.status, confirmed.resolutionMethod, confirmed.celex, confirmed.statedDate, confirmed.candidates],
+      ['resolved', 'user_confirmed', '62009TJ0286', '2022-01-26', undefined]);
+    assert.equal(confirmed.locator?.start, 5, 'and its own passage');
+    assert.equal(confirmedAs({ ...citation, statedDate: undefined }, candidate).statedDate, '2014-06-12');
+  });
+});
+
 describe('what the reviewer is told about a gap', () => {
   test('an unresolved back-reference points at the footnote it read, not at the document', () => {
     // "nothing in this document defines it" is the wrong thing to say about an `Ibid.`:
@@ -132,6 +187,26 @@ describe('what the reviewer is told about a gap', () => {
     const citation = one(['Case C-293/12, para. 40; Case C-131/12, para. 20.', 'Ibid., para. 44.'], 1);
     assert.equal(unresolvedMessage(citation),
       'Footnote 1 cites more than one authority, so "Ibid." does not say which of them is meant.');
+  });
+
+  test('a document of the case that is not the one cited is named for what it is', () => {
+    // "nothing in this document defines it" was untrue: the name is defined, and the footnote
+    // means another document of that case.
+    const LEAD_INTEL = 'Judgment of 12 June 2014, Intel v Commission, T-286/09, EU:T:2014:547.';
+    assert.equal(unresolvedMessage(one([LEAD_INTEL, 'Order of the President of the General Court in Intel v Commission, para. 5.'], 1)),
+      'This cites an order in "Intel v Commission", and nothing in this document says which.');
+    assert.equal(unresolvedMessage(one([LEAD_INTEL, 'Opinion of the Advocate General in Intel v Commission, point 5.'], 1)),
+      'This cites an Advocate General\'s Opinion in "Intel v Commission", and nothing in this document says which.');
+  });
+
+  test('an Advocate General named without the word "Opinion" is asked about, and the answer is that footnote\'s', () => {
+    const notes = ['Case C-413/14 P, Intel v Commission, EU:C:2017:632, para. 138.', 'As AG Wahl explained in Intel, point 54.', 'The Court followed AG Wahl in Intel, para. 138.', 'Intel, para. 139.'];
+    const [explained, followed, plain] = [1, 2, 3].map((at) => one(notes, at));
+    assert.equal(unresolvedMessage(explained), '"Intel" stands after an Advocate General\'s name here: that can be the Opinion or the judgment, and the text does not say which.');
+    assert.deepEqual(explained.candidates?.map(candidateLabel), ['Intel v Commission (opinion)', 'Intel v Commission (judgment)']);
+    // The Opinion for the first is not the Opinion for the second, and "Intel" alone is neither.
+    assert.equal(new Set([confirmationKey(explained, 'footnote-2'), confirmationKey(followed, 'footnote-3'), confirmationKey(plain, 'footnote-4')]).size, 3);
+    assert.deepEqual([plain.status, plain.documentType], ['resolved', 'judgment']);
   });
 
   test('an ordinary short form keeps the wording it had', () => {

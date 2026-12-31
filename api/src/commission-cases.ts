@@ -1,3 +1,4 @@
+import { fetchText } from './fetch-text.ts';
 import { httpsOnly } from './https-only.ts';
 /**
  * Where a Commission decision actually is, read from the Commission's own open data.
@@ -463,6 +464,8 @@ export type CaseIndexLoaderOptions = IndexOptions & {
    * decision and rare enough that a long-running server downloads 42MB about once a day.
    */
   refreshMs?: number;
+  /** How long a download may go without anything arriving before it is given up on. */
+  timeoutMs?: number;
   now?: () => number;
 };
 
@@ -501,11 +504,9 @@ export function createCommissionCaseIndexLoader(options: CaseIndexLoaderOptions 
 
   async function download(url: string): Promise<string | undefined> {
     try {
-      const response = await fetcher(url, {
-        headers: options.userAgent ? { 'User-Agent': options.userAgent } : {},
-      });
-      if (!response.ok) return undefined;
-      return await response.text();
+      const headers: Record<string, string> = options.userAgent ? { 'User-Agent': options.userAgent } : {};
+      const answer = await fetchText(fetcher, url, { headers }, options.timeoutMs ?? 30_000);
+      return answer.ok ? answer.text : undefined;
     } catch {
       return undefined;
     }

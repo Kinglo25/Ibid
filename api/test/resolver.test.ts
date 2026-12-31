@@ -1,6 +1,10 @@
-import { test, describe } from 'node:test';
+import { test, describe, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { buildCommissionCaseIndex, createEuSourceResolver, createApiHealthCheck, createMemoryDocumentStore, decisionTextKey, documentDateOf, documentTypeOf, type EuLookup, type ResolverOptions } from '../src/index.ts';
+import { fetchText } from '../src/fetch-text.ts';
 
 type Call = { url: string; init: RequestInit };
 
@@ -97,6 +101,9 @@ describe('health check', () => {
     assert.deepEqual(createApiHealthCheck({ IBID_COMMIT: 'set', RENDER_GIT_COMMIT: 'ignored' }), { status: 'ok', commit: 'set' });
     // Left out rather than guessed at where nothing says.
     assert.deepEqual(createApiHealthCheck({ IBID_COMMIT: '' }), { status: 'ok' });
+    // A variable listed and left blank says nothing, so what the host knows still answers.
+    assert.deepEqual(createApiHealthCheck({ IBID_COMMIT: '', RENDER_GIT_COMMIT: 'abc1234' }), { status: 'ok', commit: 'abc1234' });
+    assert.deepEqual(createApiHealthCheck({ IBID_COMMIT: '  ', RENDER_GIT_COMMIT: 'abc1234' }), { status: 'ok', commit: 'abc1234' });
   });
 });
 
@@ -907,6 +914,26 @@ describe('the passage of a Commission decision', () => {
     assert.equal(preview.passage, 'unreadable');
     assert.equal(preview.excerpt, '', 'nothing is put on screen under the citation');
     assert.equal(preview.url, URL_2009);
+  });
+
+  test('a passage longer than is shown, or more passages than are, says that it is cut', async () => {
+    // The mark was in the text and the pane's sentence about it was not; a ninth passage was
+    // left out with neither.
+    const numbers = Array.from({ length: 18 }, (_, index) => index + 1);
+    const text = numbers.map((n) => `(${n}) Recital number ${n}${n === 18 ? `: ${'the Commission recalls its reasoning. '.repeat(700)}` : '.'}`).join('\n');
+    const ask = async (paragraphs: number[]) => {
+      const { resolver } = makeResolver({
+        fetcher: stubFetcher([new Response(null, { status: 304 })]).fetcher, documentStore: await storeHolding(text),
+        commissionCases: loaderFor([attachment(URL_2009, '2009-05-13')]),
+      });
+      return (await resolver.resolve({ source: 'commission', value: 'AT.37990', locator: { kind: 'point', start: paragraphs[0] }, paragraphs }))[0];
+    };
+    for (const [paragraphs, cut] of [[[1, 3, 5, 7, 9, 11, 13, 15], undefined], [[1, 3, 5, 7, 9, 11, 13, 15, 17], true], [[18], true]] as const) {
+      const preview = await ask([...paragraphs]);
+      assert.equal(preview.passage, 'cited');
+      assert.equal(preview.truncated, cut, paragraphs.join());
+      assert.equal(preview.excerpt.endsWith('[…]'), Boolean(cut), preview.excerpt.slice(-60));
+    }
   });
 
   test('a recital the decision does not carry falls back to its opening', async () => {
@@ -2012,7 +2039,7 @@ describe('documentTypeOf', () => {
 
   test('takes the first heading, and says nothing where there is none', () => {
     assert.equal(documentTypeOf('<p>(see para. 52) JUDGMENT OF THE COURT</p><p>… ORDER OF THE COURT of 3 May …</p>'), 'judgment');
-    assert.equal(documentTypeOf('<p>Judgment of the Court of 3 July 1991. AKZO Chemie BV v Commission</p>'), undefined);
+    assert.equal(documentTypeOf('<p>Grounds</p><p>Judgment of the Court of 3 July 1991. AKZO Chemie BV v Commission</p>'), undefined);
   });
 
   test('does not read a heading\'s words in a text set in capitals as its heading', () => {
@@ -2023,6 +2050,31 @@ describe('documentTypeOf', () => {
       + '<body><p>17 THE COMMISSION WOULD IN ANY EVENT BE REQUIRED TO TAKE THE NECESSARY MEASURES TO COMPLY WITH THE JUDGMENT OF THE COURT OF JUSTICE.</p></body></html>';
     assert.equal(documentTypeOf(order), 'order');
     assert.equal(documentTypeOf('<p>17 THE COMMISSION MUST COMPLY WITH THE JUDGMENT OF THE COURT OF JUSTICE.</p>'), undefined);
+  });
+
+  test('reads the name a summary opens with, in ordinary letters', () => {
+    // Éditions Jacob (T-279/04) and the interim order in Intel (T-457/08 R): EUR-Lex has the
+    // English in summary, headed so. Only at the very start, where nothing else can be meant.
+    const heading = (words: string) => `<BODY><P class="Cheader"><br></P><P class="C10Titre"><B>${words}</B></P><P class="C10Titre"><B>(Case T-279/04)</B></P>`;
+    const summary = heading('Judgment of the General Court (Sixth Chamber) of 13 September 2010 &#8211; &Eacute;ditions Jacob v Commission');
+    const order = heading('Order of the President of the Court of First Instance of 27 January 2009 &#8211; Intel v Commission');
+    assert.deepEqual([documentTypeOf(summary), documentDateOf(summary)], ['judgment', '2010-09-13']);
+    assert.deepEqual([documentTypeOf(order), documentDateOf(order)], ['order', '2009-01-27']);
+  });
+
+  test('finds a heading that stands behind fifty thousand characters of headnotes', () => {
+    // Microsoft (T-201/04), AstraZeneca (T-321/05) and three more of the Court of First Instance.
+    const headnotes = `<p>Case T-201/04</p>${'<p>Competition — Abuse of a dominant position — Refusal to supply (Art. 82 EC) (see paras 331, 336)</p>'.repeat(500)}`;
+    const microsoft = `${headnotes}<p>JUDGMENT OF THE COURT OF FIRST INSTANCE (Grand Chamber)</p><p>17 September 2007 (*)</p>`;
+    assert.deepEqual([documentTypeOf(microsoft), documentDateOf(microsoft)], ['judgment', '2007-09-17']);
+    // So far in, a heading is one with its date after it: the grounds may set anything in capitals.
+    assert.equal(documentTypeOf(`${headnotes}<p>ORDER OF THE COURT</p><p>${'The applicant relies on that order. '.repeat(10)}</p>`), undefined);
+  });
+
+  test('and one with a language code run into it', () => {
+    // FIFA (C-209/23), as EUR-Lex publishes the provisional text: "ENJUDGMENT OF THE COURT".
+    const provisional = '<P>Provisional text</P><P class="C19Centre">ENJUDGMENT OF THE COURT (Fifth Chamber)</P><P class="C19Centre">16 July 2026 (*)</P>';
+    assert.deepEqual([documentTypeOf(provisional), documentDateOf(provisional)], ['judgment', '2026-07-16']);
   });
 });
 
@@ -2036,6 +2088,16 @@ describe('EUR-Lex retry and backoff', () => {
     assert.equal(calls.length, 2);
     assert.ok(clock.slept.includes(3_000), `expected a 3s wait, saw ${clock.slept.join(',')}`);
     assert.ok(preview.excerpt.includes('ok'));
+  });
+
+  test('does not hold everyone for as long as a Retry-After asks', async () => {
+    // Every other lookup waits behind this one. An hour asked for was an hour of nothing for
+    // every reviewer; the service is left alone instead, and the citation gets its link.
+    const { fetcher, calls } = stubFetcher([new Response('slow down', { status: 429, headers: { 'retry-after': '3600' } }), html('<p>ok</p>')]);
+    const { resolver, clock } = makeResolver({ fetcher, minRequestIntervalMs: 0 });
+    await assert.rejects(resolver.resolve(eurLexLookup()), /lookup failed \(429\)/);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(clock.slept, []);
   });
 
   test('retries a 5xx with exponential backoff', async () => {
@@ -2125,6 +2187,75 @@ describe('EUR-Lex retry and backoff', () => {
     const [preview] = await resolver.resolve(eurLexLookup());
     assert.equal(calls.length, 5, 'the first call exhausts both formats in both languages (4), the retry is a fresh fifth');
     assert.ok(preview.excerpt.includes('ok'));
+  });
+});
+
+// Real sockets and a real limit, so the limit is a second: with less, a machine busy with the rest
+// of the suite can take longer than that over an answer that is on its way.
+describe('a download that stops part-way', { concurrency: true }, () => {
+  const opening = '<!-- fmx2xhtml # test-fixture --><p>JUDGMENT OF THE COURT</p>';
+
+  /** A real server and the real `fetch`: the headers arrive, and then `answer` decides. */
+  async function serving(test: TestContext, answer: (path: string, response: ServerResponse) => void) {
+    const server = createServer((request, response) => {
+      response.writeHead(200, { 'content-type': 'text/html' });
+      answer(request.url ?? '', response);
+    }).listen(0, '127.0.0.1');
+    test.after(() => { server.closeAllConnections(); server.close(); });
+    await once(server, 'listening');
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}/celex`;
+  }
+
+  test('is given up on, and the next lookup is answered', { timeout: 10_000 }, async (t) => {
+    // The timer was cleared when the headers came, so a body that stopped coming held the one
+    // queue every lookup waits in, for everyone, until the server was started again.
+    const cellarBaseUrl = await serving(t, (path, response) => {
+      response.write(opening);
+      if (!path.includes('62012CJ0293')) response.end('<p>Another judgment.</p>');
+    });
+    const resolver = createEuSourceResolver({ cellarBaseUrl, timeoutMs: 1_000, maxRetries: 0, minRequestIntervalMs: 0 });
+    const [stalled, next] = await Promise.all([resolver.resolve(curiaJudgmentLookup()), resolver.resolve(curiaJudgmentLookup({ celex: '62014CJ0362' }))]);
+    assert.ok(stalled[0].excerpt.startsWith('Open the official CURIA case record'), stalled[0].excerpt);
+    assert.ok(next[0].excerpt.includes('Another judgment.'), next[0].excerpt);
+  });
+
+  test('but one that only takes long is read to its end', { timeout: 10_000 }, async (t) => {
+    // Microsoft and AstraZeneca are near a megabyte of markup, served uncompressed. The limit is
+    // on nothing arriving, not on how long everything takes.
+    const cellarBaseUrl = await serving(t, (_path, response) => {
+      response.write(opening);
+      let left = 45;
+      const timer = setInterval(() => {
+        left -= 1;
+        if (left > 0) return response.write(`<p>Part ${left}.</p>`);
+        clearInterval(timer);
+        response.end('<p>The end of a long judgment.</p>');
+      }, 30);
+    });
+    const resolver = createEuSourceResolver({ cellarBaseUrl, timeoutMs: 1_000, maxRetries: 0, minRequestIntervalMs: 0 });
+    const [preview] = await resolver.resolve(curiaJudgmentLookup());
+    assert.ok(preview.excerpt.includes('The end of a long judgment.'), preview.excerpt);
+  });
+
+  test('and a process that was busy reads what has arrived before it gives up', async () => {
+    // Timers run before what is waiting to be read. Kept busy for as long as the limit, by another
+    // answer, the server gave up on a download that had been arriving all the while.
+    const written = (text: string) => new TextEncoder().encode(text);
+    const fetcher = (async (_url: string, init: RequestInit) => new Response(new ReadableStream({
+      start(stream) {
+        init.signal!.addEventListener('abort', () => stream.error(init.signal!.reason));
+        stream.enqueue(written('JUDGMENT '));
+        setImmediate(() => {
+          setImmediate(() => {
+            if (init.signal!.aborted) return;
+            stream.enqueue(written('OF THE COURT'));
+            stream.close();
+          });
+          for (const until = Date.now() + 120; Date.now() < until;);
+        });
+      },
+    }))) as typeof fetch;
+    assert.equal((await fetchText(fetcher, 'https://example.test/', {}, 40)).text, 'JUDGMENT OF THE COURT');
   });
 });
 
@@ -3017,6 +3148,41 @@ describe('a document of another case than the footnote names', () => {
     assert.equal(bare.caseMismatch, undefined);
   });
 
+  test('is told by each of the ways EUR-Lex has of naming the case', async () => {
+    // 52 of the 205 court documents held here named theirs in a way that was not read, and a
+    // mistyped ECLI leading to one of them showed another case's paragraph without a word.
+    const contents = `<p>Table of contents</p>${'<p>A. The action in Case T‑1/98 and what the Commission found in it</p>'.repeat(200)}`;
+    const point = '<p class="count" id="point138">138</p><p>The paragraph shown.</p>';
+    for (const [opening, own] of [
+      // 2002 to 2010: the case and the parties before anything else, and headnotes after them.
+      ['<p>Case T-201/04</p><p>Microsoft Corp.</p><p>v</p><p>Commission of the European Communities</p>', 'T-201/04'],
+      ['<p>Arrêt de la Cour</p><p>Case C-12/03 P</p><p>Commission of the European Communities v Tetra Laval BV</p>', 'C-12/03 P'],
+      ['<p>Joined Cases T-191/98, T-212/98 to T-214/98</p><p>Atlantic Container Line AB and Others</p>', 'T-213/98'],
+      ['<p>Case C-202/06 P</p><p>Cementbouw Handel & Industrie BV</p><p>Opinion of Advocate General Kokott delivered on 26 April 2007</p><p>Judgment of the Court (Third Chamber), 18 December 2007</p>', 'C-202/06 P'],
+      // Behind a table of contents: Superleague, CK Telecoms with EUR-Lex's own slip, and Piau.
+      [`${contents}<p>In Case C‑333/21,</p><p>REQUEST for a preliminary ruling under Article 267 TFEU</p>`, 'C-333/21'],
+      [`${contents}<p>In Case‑376/20 P,</p><p>APPEAL under Article 56 of the Statute of the Court of Justice</p>`, 'C-376/20 P'],
+      [`${contents}<p>In Case T-193/02,</p><p>Laurent Piau, residing in Nantes (France)</p>`, 'T-193/02'],
+      // The English held only in summary, and the title line of the oldest.
+      ['<p>Judgment of the General Court (Sixth Chamber) of 13 September 2010 – Éditions Jacob v Commission</p><p>(Case T-279/04)</p>', 'T-279/04'],
+      ['<p>Judgment of the Court of 6 March 1974. - Commercial Solvents Corporation v Commission. - Joined cases 6 and 7-73. European Court reports 1974 Page 00223</p>', 'C-6/73'],
+      ['<p>Judgment of the Court of First Instance of 8 October 1996. - Compagnie maritime belge v Commission. - Joined cases T-24/93 and T-28/93.. European Court reports 1996</p>', 'T-28/93'],
+    ] as const) {
+      for (const cited of [own, 'C-999/15 P']) {
+        const { resolver } = makeResolver({ fetcher: stubFetcher([html(opening + point)]).fetcher });
+        const [preview] = await resolver.resolve(curiaJudgmentLookup({ caseNumber: cited, ecli: 'ECLI:EU:C:2017:632', locator: { kind: 'point', start: 138 }, paragraphs: [138] }));
+        assert.equal(preview.caseMismatch !== undefined, cited !== own, `${cited}: ${opening.slice(0, 40)}… ${JSON.stringify(preview.caseMismatch)}`);
+      }
+    }
+  });
+
+  test('and never by a case its grounds go on to discuss', async () => {
+    const judgment = `<p>JUDGMENT OF THE COURT</p>${'<p>The grounds of the judgment.</p>'.repeat(400)}<p>In Case C‑35/99, the Court held that such rules were compatible with the Treaty.</p><p class="count" id="point138">138</p><p>The paragraph shown.</p>`;
+    const { resolver } = makeResolver({ fetcher: stubFetcher([html(judgment)]).fetcher });
+    const [preview] = await resolver.resolve(curiaJudgmentLookup({ caseNumber: 'C-413/14 P', celex: '62014CJ0413', locator: { kind: 'point', start: 138 }, paragraphs: [138] }));
+    assert.equal(preview.caseMismatch, undefined);
+  });
+
   describe('an Advocate General\'s opinion', () => {
     // An opinion heads itself "Case C‑12/03 P", with no "In", and its first point names the
     // judgment under appeal: "an appeal … against the judgment … in Case T‑5/02". Read by the
@@ -3198,6 +3364,54 @@ describe('a rendition CELLAR fails on', () => {
     const [preview] = await resolver.resolve(curiaJudgmentLookup({ locator: { kind: 'point', start: 145 }, paragraphs: [145] }));
     assert.ok(preview.excerpt.includes('Le point cité.'), preview.excerpt);
     assert.equal(calls.length, 3, 'English in both formats, then French');
+  });
+
+  test('and is asked for again later, rather than leaving the French there for good', async () => {
+    // The French was held from then on, and what is held was confirmed and shown: one bad answer
+    // from CELLAR, and that judgment stayed French until the store let go of it.
+    const serverError = () => new Response('String index out of range: -1', { status: 500 });
+    const point = (n: number, text: string) => `<p class="count" id="point${n}">${n}</p><p>${text}</p>`;
+    const french = () => documentResponse(`<p>ARRÊT DU TRIBUNAL</p>${point(145, 'Le point cité.')}${point(146, 'Le suivant.')}`);
+    const english = () => documentResponse(`<p>JUDGMENT OF THE GENERAL COURT</p>${point(145, 'The paragraph cited.')}${point(146, 'The next one.')}`);
+    const { fetcher, calls } = stubFetcher([serverError, serverError, french, notModified, english]);
+    const { resolver, clock } = makeResolver({ fetcher, minRequestIntervalMs: 0, maxRetries: 0 });
+    const lookup = (n: number) => curiaJudgmentLookup({ locator: { kind: 'point', start: n }, paragraphs: [n] });
+
+    assert.equal((await resolver.resolve(lookup(145)))[0].language, 'fr');
+    assert.equal(calls.length, 3);
+    // Not on every look: English that fails for good would cost each of them its retries.
+    assert.equal((await resolver.resolve(lookup(146)))[0].language, 'fr');
+    assert.equal(calls.length, 4, 'the French confirmed, and nothing else asked');
+
+    clock.advance(60 * 60 * 1000);
+    const [again] = await resolver.resolve(lookup(145));
+    assert.equal(again.language, 'en', 'and not the excerpt kept from an hour ago');
+    assert.ok(again.excerpt.includes('The paragraph cited.'), again.excerpt);
+    assert.equal(calls.length, 5);
+  });
+
+  test('is not asked for twice in a row where it still is not there', async () => {
+    const french = () => documentResponse('<p>ARRÊT DU TRIBUNAL</p><p class="count" id="point145">145</p><p>Le point cité.</p>');
+    const { fetcher, calls } = stubFetcher([noSuchRendition, noSuchRendition, french, noSuchRendition, noSuchRendition, notModified, notModified]);
+    const { resolver, clock } = makeResolver({ fetcher, minRequestIntervalMs: 0, maxRetries: 0 });
+    const lookup = (name: string) => curiaJudgmentLookup({ caseName: name, locator: { kind: 'point', start: 145 }, paragraphs: [145] });
+    await resolver.resolve(lookup('one'));
+    clock.advance(60 * 60 * 1000);
+    const [preview] = await resolver.resolve(lookup('two'));
+    assert.ok(preview.excerpt.includes('Le point cité.'), preview.excerpt);
+    assert.equal(calls.length, 6, 'English in both formats, then the French confirmed');
+    await resolver.resolve(lookup('three'));
+    assert.equal(calls.length, 7, 'and only the French confirmed');
+  });
+
+  test('is asked for where the French has been held since before anyone wrote down when', async () => {
+    const documentStore = createMemoryDocumentStore();
+    await documentStore.set('celex:62012CJ0293:fr:application/xhtml+xml', { html: '<!-- fmx2xhtml --><p>ARRÊT DE LA COUR</p><p class="count" id="point145">145</p><p>Le point cité.</p>', etag: '"fr"', fetchedAt: 1 });
+    const { fetcher, calls } = stubFetcher([documentResponse('<p>JUDGMENT OF THE COURT</p><p class="count" id="point145">145</p><p>The paragraph cited.</p>')]);
+    const { resolver } = makeResolver({ fetcher, documentStore, minRequestIntervalMs: 0, maxRetries: 0 });
+    const [preview] = await resolver.resolve(curiaJudgmentLookup({ locator: { kind: 'point', start: 145 }, paragraphs: [145] }));
+    assert.ok(preview.excerpt.includes('The paragraph cited.'), preview.excerpt);
+    assert.deepEqual(calls.map((call) => new Headers(call.init.headers).get('accept-language')), ['eng']);
   });
 
   test('but a service in trouble is not asked for every rendition', async () => {
@@ -3418,6 +3632,24 @@ describe('an answer built on a lookup that failed', () => {
     const [again] = await resolver.resolve(lookup);
     assert.equal(again.caseMismatch, undefined);
     assert.ok(again.excerpt.includes('The case cited.'), again.excerpt);
+  });
+});
+
+describe('more separate paragraphs than are shown', () => {
+  test('are said to be cut, where nothing said that the ninth was missing', async () => {
+    const numbers = [1, 3, 5, 7, 9, 11, 13, 15, 17];
+    const judgment = numbers.map((n) => `<p class="count" id="point${n}">${n}</p><p>Paragraph number ${n}.</p><p class="count" id="point${n + 1}">${n + 1}</p><p>Not cited.</p>`).join('');
+    const ask = async (paragraphs: number[]) => {
+      const { resolver } = makeResolver({ fetcher: stubFetcher([html(judgment)]).fetcher });
+      return (await resolver.resolve(curiaJudgmentLookup({ locator: { kind: 'point', start: 1 }, paragraphs })))[0];
+    };
+    const nine = await ask(numbers);
+    assert.ok(nine.excerpt.includes('Paragraph number 15.') && !nine.excerpt.includes('Paragraph number 17.'), nine.excerpt);
+    assert.equal(nine.truncated, true);
+    assert.ok(nine.excerpt.endsWith('[…]'), nine.excerpt);
+    const eight = await ask(numbers.slice(0, 8));
+    assert.equal(eight.truncated, undefined);
+    assert.ok(!eight.excerpt.includes('[…]'), eight.excerpt);
   });
 });
 

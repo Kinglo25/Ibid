@@ -4,16 +4,19 @@ import { detectCitations, detectCitationsAcrossFootnotes, type CitationMatch } f
 
 /**
  * Citations as the 2024–2025 consultation replies write them: the documents in
- * `.samples-cache/docx`, which only the network corpus run had read until now.
+ * `.samples-cache/docx`.
  *
- * Every string below is copied out of one of those documents, and the document is named
- * beside it. Footnote numbers are given only where they were confirmed. Most of these
- * conversions left some notes in the body, so the harness's note order is not Word's
- * footnote numbering, and a number taken from it would send a reader to the wrong note. They were read offline on 2026-11-26 by running detection over all 65 cached
- * replies and the four demo samples. No crash came out of that, and no internally inconsistent
- * identifier either. Two findings did: the hyphen lost from a paragraph range, which is far
- * more widespread than the one document it was recorded against, and the German `f.`, which
- * lost its following paragraph.
+ * Every string below is copied out of one of those documents, or out of the Commission's own
+ * guidelines among the demo samples, and the document is named beside it; only the two of the
+ * last test are made up. A footnote number is the one printed in the PDF. Most of these
+ * conversions left some notes in the body, so the harness's note order is not that number, and
+ * one taken from it would send a reader to the wrong note.
+ *
+ * They were read offline on 2026-11-26 by running detection over all 65 cached replies and the
+ * four demo samples. No crash came out of that, and no internally inconsistent identifier
+ * either. Two findings did: the hyphen lost from a paragraph range, which is far more widespread
+ * than the one document it was recorded against, and the German `f.`, which lost its following
+ * paragraph.
  */
 
 const one = (text: string): CitationMatch => {
@@ -71,8 +74,9 @@ describe('technology transfer replies — licensing and standard-essential paten
   });
 
   test('Ibid. after a note that cites no authority resolves to nothing', () => {
-    // Nokia's reply has a paragraph of the draft and then "Ibid. 5". Nothing in that paragraph
-    // can be retrieved, so the back-reference has nothing to inherit, and it has to say so.
+    // Nokia's reply, footnotes 15 and 16: a paragraph of the draft, then "Ibid.", into which the
+    // conversion drew the number of the page, 5. Nothing in that paragraph can be retrieved, so
+    // the back-reference has nothing to inherit, and it has to say so.
     // Huawei is put in front here to give it an authority two notes back that it could wrongly
     // reach for.
     const notes = detectCitationsAcrossFootnotes([
@@ -89,10 +93,10 @@ describe('technology transfer replies — licensing and standard-essential paten
 });
 
 describe('a paragraph range whose hyphen the PDF lost', () => {
-  // The drafter writes "paragraphs 33-35", the PDF breaks it over a line as "33- 35", and the
-  // text layer carries no hyphen at all. Word's conversion, and `pdftotext` too, give
-  // "paragraphs 3335". Detection reads that as one paragraph, because that is what the
-  // document says.
+  // The drafter writes "paragraphs 33-35" and the line breaks after the hyphen. Word's conversion
+  // takes that for a word divided at the end of a line and closes it up, "paragraphs 3335", as
+  // `pdftotext` does unless told to keep the layout. Detection reads one paragraph, because that
+  // is what the document in front of the reviewer says.
   //
   // `scripts/answer-keys/merger-guidelines-2026.known.json` accepts this for four notes of
   // that document (49, 75, 92 and 118). It also records why an impossible number is safe:
@@ -100,27 +104,30 @@ describe('a paragraph range whose hyphen the PDF lost', () => {
   // (`api/test/resolver.test.ts`).
   //
   // Measured offline on 2026-11-26, it is not confined to that document. These pinpoints on
-  // CJEU judgments cannot be real paragraph numbers, and they come out of the demo samples
-  // alone. The exclusionary-abuses guidelines have no answer key, and every one of their 481
-  // notes was converted into body text, so each is listed by the words to search for:
+  // EU judgments cannot be real paragraph numbers, and they come out of the demo samples alone.
+  // The exclusionary-abuses guidelines have no answer key, and every one of their 481 notes was
+  // converted into body text, so each is listed by the words to search for:
   //
   //   exclusionary-abuses guidelines   France Télécom, T-340/03    "paragraphs 103108"  (103–108)
   //                                    Atlantic Container, T-191/98 "paragraphs 932936"  (932–936)
+  //                                    Google Android, C-738/22 P   "paragraphs 211213"  (211–213)
   //                                    Post Danmark, C-209/10       "paragraphs 3335"    (33–35)
   //                                    Qualcomm, T-671/19           "paragraphs 334339"  (334–339)
   //                                    TeliaSonera, C-52/09         "paragraphs 3134"    (31–34)
   //                                    Tomra, C-549/10 P            "paragraphs 4346"    (43–46)
   //                                    United Brands, 27/76         "paragraphs 182187"  (182–187)
   //   merger guidelines, footnote 49   thyssenkrupp, C-581/22 P     "paragraphs 9799"    (97–99, known)
+  //                      footnote 75   Gencor, T-102/96             "paragraphs 247263"  (247–263, known)
   //
-  // The consultation replies add more: Weck, Baker McKenzie, ICLA and Freshfields cite Intel,
-  // SEN, Unilever and Van den Bergh this way.
+  // The consultation replies add more: Weck and Freshfields on Intel, Baker McKenzie on SEN,
+  // Unilever and Irish Sugar, ICLA on Unilever. Some of those are the drafter's own, and stand in
+  // the PDF as they do in Word: "5052" for Unilever in both, "207214" for Irish Sugar.
   //
   // These tests pin the reading in place. Changing it should be a decision, taken against
   // that record, not something that happens as a side effect of another change.
 
   test('the lost hyphen reads as one paragraph, and the intact one as a range', () => {
-    // The exclusionary-abuses guidelines.
+    // The exclusionary-abuses guidelines, and Baker McKenzie's reply, where the line held.
     const glued = one('Judgment of 27 March 2012, Post Danmark, C-209/10, EU:C:2012:172, paragraphs 3335.');
     const intact = one('Judgment of 27 March 2012, Post Danmark, C-209/10, EU:C:2012:172, paragraphs 33-35.');
     assert.equal(glued.celex, '62010CJ0209');
@@ -139,10 +146,10 @@ describe('a paragraph range whose hyphen the PDF lost', () => {
   });
 
   test('a range glued across a six-digit boundary is read the same way', () => {
-    // Baker McKenzie's reply.
-    const vdb = one('T-228/97, EU:T:1999:246, paragraphs 228234.');
-    assert.equal(vdb.celex, '61997TJ0228');
-    assert.deepEqual(vdb.pinpoint, { paragraphs: [228234] });
+    // Baker McKenzie's reply, on Irish Sugar.
+    const irishSugar = one('T-228/97, EU:T:1999:246, paragraphs 228234.');
+    assert.equal(irishSugar.celex, '61997TJ0228');
+    assert.deepEqual(irishSugar.pinpoint, { paragraphs: [228234] });
   });
 });
 
@@ -157,7 +164,7 @@ describe('"and following", in the German forms', () => {
   });
 
   test('"f." is read as the paragraph and the one following', () => {
-    // Podszun's reply, footnote 12. Suiker Unie, cited the German way. The pinpoint came back
+    // Podszun's reply, footnote 13. Suiker Unie, cited the German way. The pinpoint came back
     // as paragraph 173 alone, and the pane showed that as the whole of the passage.
     const suiker = one('ECJ, Case 40/73, ECLI:EU:C:1975:174, paras 173 f. – Suiker Unie');
     assert.equal(suiker.celex, '61973CJ0040');

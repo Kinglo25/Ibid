@@ -18,16 +18,21 @@ import { fileURLToPath } from 'node:url';
  * whatever build happens to be lying in `dist`, which would be this same failure over again.
  */
 const serverUrl = new URL('../server.mjs', import.meta.url);
-const fromSource = `
+const asModule = (code: string) => `data:text/javascript,${encodeURIComponent(code)}`;
+
+/** `replacing` is the source of any exports the server is to be given in place of the real ones. */
+const fromSource = (replacing: string) => {
+  const source = new URL('./src/index.ts', serverUrl).href;
+  const index = replacing ? asModule(`export * from ${JSON.stringify(source)};\n${replacing}`) : source;
+  return `
 import { registerHooks } from 'node:module';
 registerHooks({
   resolve(specifier, context, next) {
-    if (context.parentURL === ${JSON.stringify(serverUrl.href)}) {
-      specifier = specifier.replace(/^\\.\\/dist\\/(.*)\\.js$/, './src/$1.ts');
-    }
-    return next(specifier, context);
+    const served = context.parentURL === ${JSON.stringify(serverUrl.href)} && specifier === './dist/index.js';
+    return next(served ? ${JSON.stringify(index)} : specifier, context);
   },
 });`;
+};
 
 async function freePort() {
   const probe = createServer().listen(0, '127.0.0.1');
@@ -42,9 +47,9 @@ async function freePort() {
  * Starts `server.mjs` with only the environment given, so a commit variable set where the tests
  * happen to run cannot leak in. Nothing is written to disk and nothing is fetched at startup.
  */
-async function startServer(env: Record<string, string>) {
+async function startServer(env: Record<string, string>, replacing = '') {
   const port = await freePort();
-  const child = spawn(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(fromSource)}`, fileURLToPath(serverUrl)], {
+  const child = spawn(process.execPath, ['--import', asModule(fromSource(replacing)), fileURLToPath(serverUrl)], {
     env: { IBID_API_PORT: String(port), IBID_CACHE_ENTRIES: '0', IBID_COMMISSION_CASE_DATA: 'off', ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -52,14 +57,20 @@ async function startServer(env: Record<string, string>) {
   child.stdout.setEncoding('utf8').on('data', (chunk: string) => { output += chunk; });
   child.stderr.setEncoding('utf8').on('data', (chunk: string) => { output += chunk; });
   await new Promise<void>((resolve, reject) => {
-    child.stdout.on('data', () => { if (output.includes('Ibid API listening')) resolve(); });
-    child.once('exit', (code) => reject(new Error(`server.mjs exited (${code}) before listening:\n${output}`)));
+    // One that neither listens nor ends would otherwise keep the whole run waiting.
+    const limit = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error(`server.mjs was not listening after 30 seconds:\n${output}`));
+    }, 30_000);
+    child.stdout.on('data', () => { if (output.includes('Ibid API listening')) { clearTimeout(limit); resolve(); } });
+    child.once('exit', (code, signal) => { clearTimeout(limit); reject(new Error(`server.mjs exited (${code ?? signal}) before listening:\n${output}`)); });
   });
   return {
     port,
     get: (path: string) => fetch(`http://127.0.0.1:${port}${path}`),
     async stop() {
-      if (child.exitCode !== null) return;
+      // Ended by a signal, a process has no exit code, and its `exit` has already been and gone.
+      if (child.exitCode !== null || child.signalCode !== null) return;
       child.kill();
       await once(child, 'exit');
     },
@@ -92,6 +103,17 @@ describe('server.mjs', () => {
     const server = await startServer({});
     try {
       assert.deepEqual(await (await server.get('/api/health')).json(), { status: 'ok' });
+    } finally {
+      await server.stop();
+    }
+  });
+
+  test('answers 500 to a request it fails on, and is still there afterwards', async () => {
+    // Whatever goes wrong while answering, it is that request's failure and not the service's.
+    const server = await startServer({}, "export const createApiHealthCheck = () => { throw new Error('unforeseen'); };");
+    try {
+      assert.equal((await server.get('/api/health')).status, 500);
+      assert.equal((await server.get('/api/sources')).status, 400);
     } finally {
       await server.stop();
     }

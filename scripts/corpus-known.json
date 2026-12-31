@@ -20,7 +20,7 @@
    "celex": "62022CJ0611",
    "cited": "ECLI:EU:C:2024:667",
    "declared": "ECLI:EU:C:2024:677",
-   "reason": "the document's own error, two digits transposed: 'Joined Cases C-611/22 P & C-625/22 P, ECLI:EU:C:2024:667 (3 September 2024)'. Illumina is ECLI:EU:C:2024:677. CELLAR holds nothing under :667, so the retrieval falls back to the CELEX derived from the case number and the right judgment goes on screen — confirmed live: 'JUDGMENT OF THE COURT (Grand Chamber) 3 September 2024'. What the reviewer is not told is that the ECLI they wrote was not found, which is worth saying and is not said; see HANDOFF."
+   "reason": "the document's own error, two digits transposed: 'Joined Cases C-611/22 P & C-625/22 P, ECLI:EU:C:2024:667 (3 September 2024)'. Illumina is ECLI:EU:C:2024:677. CELLAR holds nothing under :667, so the retrieval falls back to the CELEX derived from the case number and the right judgment goes on screen — confirmed live: 'JUDGMENT OF THE COURT (Grand Chamber) 3 September 2024'. The pane says that EUR-Lex holds no document under the ECLI the footnote gives, and that what it shows was found by the case number."
   }
  ]
 }

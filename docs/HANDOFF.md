@@ -11,10 +11,10 @@ Ibid is a Word task-pane add-in for lawyers. It detects EU-law citations in Word
 - `addin/` reads individual Word footnotes with Office.js and renders recognised citations as selectable review items. Outside Word it shows sample footnotes for browser preview.
 - `shared/src/index.ts` resolves citations against the whole document, not one footnote at a time — see "Document-context citation resolution" below for the short-form, ambiguity, and gap-reporting behaviour. It detects ECLI identifiers, CJEU/General Court case numbers, directives, regulations, EU decisions, Commission `C(yyyy)` decisions, and DG Competition's own case numbers (`AT.` antitrust, `SA.` State aid, `M.`/`COMP/M.` merger). Acts are recognised in both the pre-2015 style (`Directive 2002/58/EC`; regulations as `Regulation (EC) No 1049/2001`) and the current style shared by all act types (`Regulation (EU) 2016/679`, or informally without the bracket — `Regulation 2016/679` — as long as the year is unambiguous). It derives CELEX only where the mapping is reliable, resolving each case number's two-digit year against the real clock rather than assuming the 2000s (`C-6/64` → 1964, not 2064), and flags when nearby wording ("Opinion of Advocate General…", "Order of the Court…") means a citation is not the main judgment. Article/point locators are recognised from the full words and their common abbreviations and symbols (`Art.`, `para.`, `pt.`, `§`, `¶`), not only the spelled-out form.
 - `api/src/index.ts` dispatches by source family:
-  - EUR-Lex/CELLAR: fetches a bounded official passage and focuses it on the cited Article or point. It asks by the derived CELEX first and, where CELLAR has never heard of that identifier, by the ECLI the footnote quoted — which is how several recent orders and judgments are held. See "The CELEX is derived; the ECLI is quoted".
-  - CURIA: when the citation is confidently the main judgment, fetches the actual judgment text from EUR-Lex/CELLAR (which mirrors CJEU/General Court case law under its own CELEX) and focuses it on the cited point, the same as legislation. Falls back to a direct, official CURIA case-record link — without ever attempting a fetch — when the citation is an Advocate General opinion or an order (the derived CELEX would name the wrong document), when no CELEX could be derived, or when the fetch itself fails (older cases CELLAR does not mirror, network errors, etc).
-  - European Commission: returns a direct official Competition Case Register search link.
-- EUR-Lex/CELLAR retrieval (used for both legislation and case law) caches the *document* — keyed by CELEX, language and Accept header — and derives each excerpt from it locally, so one authority is retrieved once however many pinpoints cite it. That cache persists across restarts and is revalidated on every use with `If-None-Match`/`If-Modified-Since`, which CELLAR answers with `304` and no body; each preview carries the time it was last confirmed. Retrieval also has a 12-second timeout, one-second default spacing between *lookups* (not between the attempts within one), a strictly serial request queue, and exponential retry/backoff for `429` and transient `5xx` responses. Its base URL, credentials, cache location, limits, and CORS origin are server-side environment configuration. See "Retrieval latency — measured against the live service, then fixed".
+  - EUR-Lex/CELLAR: fetches a bounded official passage and focuses it on the cited Article or point. It asks by the ECLI the footnote quoted first, and by the derived CELEX where there is no ECLI or CELLAR has never heard of it. See "The CELEX is derived; the ECLI is quoted", which was written when the order was the other way round.
+  - CURIA: fetches the text of the judgment, Advocate General's opinion or order from EUR-Lex/CELLAR (which mirrors CJEU/General Court case law) and focuses it on the cited point, the same as legislation. Falls back to a direct, official CURIA case-record link when no identifier could be derived or the fetch fails (cases CELLAR does not hold, network errors).
+  - European Commission: finds the competition decision in the Commission's own open data, reads the cited recital out of its PDF, and links the Competition Case Register where it cannot (`api/src/commission-cases.ts`, `api/src/pdf-text.ts`).
+- EUR-Lex/CELLAR retrieval (used for both legislation and case law) caches the *document* — keyed by its CELEX or ECLI, language and Accept header — and derives each excerpt from it locally, so one authority is retrieved once however many pinpoints cite it. That cache persists across restarts and is revalidated on every use with `If-None-Match`/`If-Modified-Since`, which CELLAR answers with `304` and no body; each preview carries the time it was last confirmed. Retrieval also gives up after 12 seconds in which nothing arrives (`api/src/fetch-text.ts`), and has one-second default spacing between *lookups* (not between the attempts within one), a strictly serial request queue, and exponential retry/backoff for `429` and transient `5xx` responses. Its base URL, credentials, cache location, limits, and CORS origin are server-side environment configuration. See "Retrieval latency — measured against the live service, then fixed".
 - The task pane warms that cache when a document is opened: it deduplicates the document's citations to distinct authorities and retrieves them in reading order in the background, one at a time, promoting whatever the cursor lands near and cancelling when the document changes.
 - `api/server.mjs` reports a clear `EADDRINUSE` error rather than an unhandled Node exception.
 
@@ -26,6 +26,8 @@ Ibid is a Word task-pane add-in for lawyers. It detects EU-law citations in Word
 | `addin/vite.config.ts` | HTTPS Vite server and API proxy; reads `IBID_API_PORT` |
 | `shared/src/index.ts` | Citation detection and CELEX normalisation |
 | `api/src/index.ts` | Source adapters, retry, throttling, revalidation, excerpt extraction |
+| `api/src/fetch-text.ts` | One request read to the end of its body, given up on when nothing arrives |
+| `api/src/commission-cases.ts`, `api/src/pdf-text.ts` | Finding a competition decision in the Commission's open data, and reading the cited recital out of its PDF |
 | `api/src/document-store.ts` | The retrieved-document cache — bounded, persistent, and the only thing that writes to disk |
 | `api/server.mjs` | HTTP API and environment configuration |
 | `api/README.md` | Production environment variables |
@@ -35,6 +37,7 @@ Ibid is a Word task-pane add-in for lawyers. It detects EU-law citations in Word
 | `shared/test/real-citations.test.ts` | A realistic memo built from real, live-verified citations; also the browser-preview document |
 | `api/test/resolver.test.ts` | Adapters, excerpt focusing, cache, revalidation, the two CELLAR `404`s, retry, throttling |
 | `api/test/document-store.test.ts` | The document cache: persistence, bounds, and degrading safely when the disk will not cooperate |
+| `api/test/server.test.ts` | `api/server.mjs` run as a process: malformed requests, and one it fails on |
 | `api/test/lookup-contract.test.ts` | Type-level guard that `api`'s `EuLookup` still accepts a shared `CitationMatch` |
 | `addin/src/ui/citation-view.ts` | The pane's presentation decisions, kept JSX-free so they can be tested directly |
 | `addin/src/ui/prefetch.ts` | Which authorities to warm, in what order, and when to stop — also JSX-free |
@@ -59,9 +62,9 @@ npm run verify   # lint → test type-check → tests → build
 ```
 
 - `npm run lint` passes with no errors or warnings across all three workspaces.
-- `npm run test` passes: 1,003 tests (474 detection and resolution, 349 resolver, document store, contract and the server process, 180 task pane — three of those skip where their sample document is not in the checkout). Note the pre-existing intermittent hang in `addin/test/App.test.tsx` recorded under "Known issue" below — re-run if a verify stalls.
+- `npm run test` passes: 1,066 tests (513 detection and resolution, 366 resolver, document store, contract and the server process, 187 task pane — three of those skip where their sample document is not in the checkout). Note the pre-existing intermittent hang in `addin/test/App.test.tsx` recorded under "Known issue" below — re-run if a verify stalls.
 - `npm run answer-key` passes: six documents against their answer keys, 753 citations read by hand — the 2026 draft merger guidelines (624), and the replies to the Article 102 and merger-guidelines consultations from Allen & Overy, Linklaters, Vogel & Vogel (in French), the City of London Law Society and Freshfields (129 between them). One citation at a wrong document, which the note itself reads that way and which the known list quotes and explains; 4 at a wrong pinpoint, each reading so in the .docx itself. Every other gap is listed with its reason in `scripts/answer-keys/<name>.known.json`, and reading those lists is most of what these documents have to say. Outside `verify`: it needs the documents, which are not in the repository — `npm run samples` fetches five of the six.
-- `npm run corpus` passes: 58 documents, all read, 6,599 notes and 4,218 parentheses in the running text, 3,532 citations, 562 identifiers checked against CELLAR, 3 disagreements between a citation's own ECLI and the identifier derived from its case number — all three the document's own error, each checked by hand against the footnote and against the live document and written down in `scripts/corpus-known.json` (24 November 2026). Outside `verify`: it needs the network and takes about twenty minutes.
+- `npm run corpus` passes: 58 documents, all read, 6,599 notes and 4,218 parentheses in the running text, 3,509 citations, 566 identifiers checked against CELLAR, 3 disagreements between a citation's own ECLI and the identifier derived from its case number — all three the document's own error, each checked by hand against the footnote and against the live document and written down in `scripts/corpus-known.json` (24 November 2026). Outside `verify`: it needs the network and takes about twenty minutes.
 - `npm run word-check` passes: the .docx reader and real Word agree on all 1,991 footnotes of the Intel decision, and on every other sample. Outside `verify`: it needs Word on Windows.
 - `npm run typecheck:test` passes (`tsconfig.test.json`, plus `addin/tsconfig.test.json`).
 - `npm run build` passes (shared TypeScript, API TypeScript, and Vite production build).
@@ -1315,7 +1318,9 @@ confirmed live on 2026-08-21 end to end through the resolver. The `unavailable` 
 
 How it works (`loadCellarDocument`, `cellarTargets`, `probeEveryTarget`):
 
-- The CELEX is tried first and unchanged, so nothing that works today changes.
+- The CELEX is tried first and unchanged, so nothing that works today changes. (Since then the
+  ECLI is asked first, being what the footnote wrote: the two can disagree, and the CELEX was
+  then opening the judgment where the ECLI named the Opinion.)
 - Only a `404` moves on to the ECLI. Any other status still fails immediately — a second
   identifier does not fix a server failing for an unrelated reason, which is the rule the
   rendition chain already follows, applied one level up.
@@ -1880,8 +1885,88 @@ The dates, measured again over the corpus: 1,147 citations carry one, and 621 co
 against a judgment kept on this machine. 617 agree. The other 4 are the documents' own mistakes,
 two reported by the date note and two by `drafting`.
 
-Older, found on the way and not changed: a short form introduced as an Opinion opens the
-judgment. It is item 5 of "Recommended next implementation work".
+Older, found on the way: a short form introduced as an Opinion opened the judgment. Fixed since, in
+the next section.
+
+### What that review had left, 31 December 2026
+
+The review had confirmed more than the fifteen it reported, and those are fixed too. The old reading
+and the new were compared on the same 95 documents, and on the four in `samples/` that are not among
+them; each change that moved a document or a paragraph was read in its footnote. Retrieval and the
+pane were checked against the live service, through `api/server.mjs`. Desktop Word was not.
+
+Which document:
+
+- **The words before a short form say which document of the case is meant** (`introducedAs`). "my
+  opinion in L’Oréal and Others, points 54 et seq.", in the Opinion in Google Spain, opened the
+  judgment. The Opinion the document cites is taken, and otherwise the one its case number derives.
+  An order is never derived, because a case can have several: the pane says that an order is cited,
+  and that the document does not say which (`otherDocument`).
+- **"AG Wahl in Intel, point 54" is offered as the Opinion or the judgment**
+  (`ADVOCATE_GENERAL_IN`), because "the Court followed AG Wahl in Intel, paragraph 138" is the
+  judgment in the same words. The choice settles that footnote alone. The wording comes from the
+  running text of Google's reply to the 2024 draft guidelines; no footnote read so far has it.
+- **The letters after a case number can name another proceeding** (`proceedingOf`). `T-201/04 R`,
+  `C-639/23 P(R)` and `T-286/09 DEP` opened the main judgment. Interim measures are derived only
+  where the footnote says "order", and its date is held against the document's, because the first
+  order is not always the one: `62004TO0201` is Microsoft's on the interventions, and
+  `62004TO0201(02)` the interim measures. The others go by their ECLI, or to a link.
+- **Whose opinion, and whose order** (`OPINION_IN_A_CASE`, `isANationalCourts`,
+  `saidOfTheCitation`). "In my opinion, that follows from Case C-252/21" opened the Opinion. "By
+  order of 24 March 2021 the Oberlandesgericht Düsseldorf referred …" made the judgment an order of
+  that date. A judgment "contrary to the Opinion of Advocate General Wahl in that case" was opened
+  as the Opinion.
+- **Two judgments under one number do not lend each other their ECLI** (`inTheYearOf`). T-286/09 was
+  decided in 2014 and again in 2022.
+- **A case number written twice in one footnote is two citations where the second says so**
+  (`addAgain`): another kind of document, a date of another year, or a passage of its own. A number
+  written after its ECLI is the same citation, and not a second one (`numbersAfterEcli`).
+- **"Opening Decision" is not Article 108 TFEU** (`namesAnotherKindOfAct`), which eleven footnotes
+  of the Commission's Antin decision opened.
+
+Which passage:
+
+- **A number is never cut at the edge of the text a pinpoint is looked for in** (`pinpointWindow`).
+  "paras 146 f." was read as 146, as 14 or as 1, according to the length of the case name before it.
+- **"938–42" is paragraphs 938 to 942** (`rangeEnd`), and was 938 and 42.
+- **A pinpoint is looked for as far as the end of the sentence, or the next court document**
+  (`ownTextEnd`).
+
+Dates:
+
+- **There is one definition of a written date** (`WRITTEN_DATE`), for everything that reads one. "26
+  Jan. 2022", "January 26, 2022" and "26.01.2022" are read now; "Opinion of 9.12.2021, …, C-377/20"
+  had opened the judgment. "06/12/2017" is not read, being a day in June or in December, and nor is
+  a date written after the case.
+- Over the corpus 1,228 citations carry a date. 748 could be held against a judgment kept on this
+  machine, 743 agree, and the other 5 are the documents' own mistakes.
+
+Retrieval:
+
+- **A download that stops part-way is given up on** (`fetch-text.ts`). The 12-second limit was
+  lifted when the headers came, so a body that stalled after them held the one queue every lookup
+  waits in until the server was restarted. The limit is now on silence, so a long judgment that
+  keeps coming is read to its end. The silence is counted in tenths and not timed: a process that
+  was busy reaches its timers before its sockets, and in a trial of that a single timer dropped 12
+  downloads out of 12 whose data had arrived.
+- **A `Retry-After` of more than ten seconds is not waited for.** The citation gets its link.
+- **French shown because the English failed is not kept for good.** The English is asked for again,
+  at most once an hour.
+- **A document's own case number is read from more of the headings the Court has used**
+  (`caseNumbersIn`): in all 205 court documents held here, against 153, and none wrong. It is what
+  notices an ECLI that names another case.
+- **What is cut says so.** More than eight separate passages, or more of a Commission decision than
+  is shown, ended with nothing to say there was more.
+
+The pane:
+
+- **A choice made for a name does not answer for another document of the case**
+  (`confirmationKey`). The judgment chosen for "Intel" also answered "Intel, recital 920".
+- **Two footnotes with the same text are taken as one only where they cite the same passage**
+  (`passageCited`): every identifier, the date and the whole of the pinpoint.
+
+Seen and left: "Art. 6 para. 1 lit. f GDPR", and "COMP/38784" without its full stop, are not read.
+Items 5 and 12 of "Recommended next implementation work" are the two that matter more.
 
 ### Known issue: in desktop Word only a highlighted selection reaches the pane
 
@@ -2061,13 +2146,14 @@ Then sideload `addin/manifest.xml` in Word and open the sample document. Select 
 2. Add explicit Commission-family classification (competition, state aid, merger, infringement) from citation context, then route each family to the appropriate official register. The current generic Commission adapter is intentionally conservative. **Note before starting: routing will not get you the decision text.** See "Why a competition decision is a link and not a passage" below — that was measured, and the answer changes what this item is worth.
 3. Extend the task-pane tests. The runner covers the presentation logic, the confirmation flow, the success state with each language outcome, the cursor-following code (through the Word stub), and the cache warming. The retrieval-error state is now exercised for an unreachable server and for a failure arriving after the reviewer has moved on; an error *status* from the API (`502`, or the Vite proxy's `500` for a stopped API) still is not.
 4. Replace the per-process document cache and rate limiting with shared, observable infrastructure before horizontal scaling. The store is behind a four-method `DocumentStore` interface (`api/src/document-store.ts`), so a shared backend is a third implementation of it rather than a change to the resolver.
-5. **Read the document word in front of a short form.** "My Opinion in L’Oréal and Others, point 155" and "Opinion of Advocate General Kokott in Satakunnan Markkinapörssi and Satamedia, point 38", both in the Opinion in Google Spain, open the *judgment* at that number with nothing to say so. A short form takes the type of the citation that defined it, and `documentTypeNear` is asked only about citations in full. Four such footnotes in 95 documents, each a wrong document. Beyond that, broaden `documentTypeNear` if real documents surface more opinion or order phrasings than its signals cover. Missing one is not safe, as this item used to say: the derived CELEX is then the judgment's, and the judgment opens.
+5. ~~Read the document word in front of a short form.~~ **Done** — see "What that review had left, 31 December 2026" above. One form is left, in a citation in full: "as Advocate General Wahl explained in Case C-413/14 P, Intel v Commission, point 54" names no document and opens the judgment. None of the 95 documents has it. A short form in those words is offered as the Opinion or the judgment; a citation in full cannot yet be reported as either of two. Beyond that, broaden `documentTypeNear` if real documents surface more opinion or order phrasings than its signals cover. Missing one is not safe: the derived CELEX is then the judgment's, and the judgment opens.
 6. ~~Fix the joined-case CELEX gap.~~ **Done, and the diagnosis in this list was wrong** — see "The joined-case gap is not a language gap" below.
 7. ~~Verify the served language rather than assuming it.~~ **Done** — see "Reading the language off the document" below.
 8. ~~Clean up the legislation title heuristic.~~ **Done, and it was not cosmetic** — see "The title line, and the letters underneath it" below.
 9. **Read a notice, a set of guidelines or a communication cited by its Official Journal reference.** The largest single gap the answer keys show, and it is one gap seen from two sides: the instrument is never reported, and every short form the document then uses for it ("the Guidance", "HMG", "the Market Definition Notice") has nothing to resolve against and is offered to the reviewer as unresolved — 19 of the City of London Law Society's outcomes alone. A notice is cited by where it was published and by no number of its own, and its CELEX cannot be derived from that: `52004XC0205(02)` carries a sequence number nothing in the citation states. CELLAR answers by the reference itself, which is what makes this tractable. Worked out once already on the `local-detection-line` branch, with `oj`/`ojDate` on the citation, a fetch by reference, and a check against the date the footnote gives; that branch is not mergeable as a whole (see below) but this is the part worth lifting out of it.
 10. ~~Tell the reviewer when a judgment's own date does not match the judgment retrieved.~~ **Done** — see "Before the review of 29 December 2026" above. The document is still the one the case number derives; choosing the other judgment by its date is not attempted.
 11. ~~Say when the ECLI the footnote quoted was not found and the document came from the case number instead.~~ **Done**, same section.
+12. **Read "Intel (n 5), para. 54".** It is how UK practice cites back to an earlier footnote, and nothing at all is shown for it: `CITED_ELSEWHERE` knows "cited in footnote 5", "footnote 5 above" and "supra note 5", and not the number alone in brackets. In the reply of Akman, Fumagalli and Motta to the 2024 draft guidelines, 54 of the 56 names followed by "(n …)" have nothing read beside them; some of those are papers and the draft itself, which are not Ibid's to open.
 
 ### The parked detection line, and why it was not merged
 

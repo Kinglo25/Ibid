@@ -17,6 +17,7 @@ export type { StaticAsset } from './static-files.ts';
 
 import { identifyCommissionCase, type CommissionCaseIdentity, type CommissionCaseIndexLoader, type CommissionDecision } from './commission-cases.ts';
 import { boundedPassage, extractPdfText, locateRecitals, locateSections, numberingLength, refersToEarlierDecision } from './pdf-text.ts';
+import { fetchText, type Answer } from './fetch-text.ts';
 import { httpsOnly } from './https-only.ts';
 
 export { buildCommissionCaseIndex, createCommissionCaseIndexLoader, identifyCommissionCase, COMMISSION_CASE_DATASETS } from './commission-cases.ts';
@@ -796,6 +797,9 @@ const MAX_EXCERPT = 20_000;
  */
 const MAX_CACHED_PREVIEWS = 512;
 
+/** How long a text in another language stands in before the preferred one is asked for again. */
+const STAND_IN_MS = 60 * 60 * 1000;
+
 /**
  * Extracts every span the citation names, in order, with the gaps marked.
  *
@@ -805,7 +809,8 @@ const MAX_CACHED_PREVIEWS = 512;
  * ellipsis is what distinguishes them on screen.
  */
 function extractCitedRuns(html: string, pattern: RegExp, paragraphs: readonly number[], { flagRepeats = false } = {}): Excerpt | undefined {
-  const runs = contiguousRuns(paragraphs).slice(0, MAX_RUNS);
+  const all = contiguousRuns(paragraphs);
+  const runs = all.slice(0, MAX_RUNS);
   const passages: string[] = [];
   const unlocated: string[] = [];
   const repeated: string[] = [];
@@ -817,7 +822,7 @@ function extractCitedRuns(html: string, pattern: RegExp, paragraphs: readonly nu
     } else unlocated.push(runLabel(run));
   }
   if (!passages.length) return undefined;
-  const shown = boundedPassage(passages.join('\n\n…\n\n'), MAX_EXCERPT);
+  const shown = boundedPassage(passages.join('\n\n…\n\n'), MAX_EXCERPT, all.length > runs.length);
   return {
     excerpt: shown.text,
     passage: 'cited',
@@ -973,21 +978,47 @@ function hasUnnumberedGrounds(html: string): boolean {
   return grounds !== null && !/^\d/.test(grounds[1].trim());
 }
 
-const OPINION_HEADING = /\bOPINION OF (?:MR |MRS |MS )?ADVOCATE[\s-]GENERAL\b|\bCONCLUSIONS DE (?:L['’]|M\. L['’]|MME L['’])AVOCAT/;
-const ORDER_HEADING = /\bORDER OF THE (?:COURT|GENERAL COURT|PRESIDENT|VICE-PRESIDENT)\b|\bORDONNANCE (?:DU|DE LA)\b/;
-const JUDGMENT_HEADING = /\bJUDGMENT OF THE (?:COURT|GENERAL COURT)\b|\bARRÊT (?:DE LA COUR|DU TRIBUNAL)\b/;
+// The Court's provisional texts run a language code into the heading: "ENJUDGMENT OF THE COURT"
+// (FIFA, C-209/23, as EUR-Lex published it in July 2026).
+const OPINION_HEADING = /\b(?:EN)?OPINION OF (?:MR |MRS |MS )?ADVOCATE[\s-]GENERAL\b|\b(?:FR)?CONCLUSIONS DE (?:L['’]|M\. L['’]|MME L['’])AVOCAT/;
+const ORDER_HEADING = /\b(?:EN)?ORDER OF THE (?:COURT|GENERAL COURT|PRESIDENT|VICE-PRESIDENT)\b|\b(?:FR)?ORDONNANCE (?:DU|DE LA)\b/;
+const JUDGMENT_HEADING = /\b(?:EN)?JUDGMENT OF THE (?:COURT|GENERAL COURT)\b|\b(?:FR)?ARRÊT (?:DE LA COUR|DU TRIBUNAL)\b/;
 
 /**
- * Where a heading's words first stand as a heading: not after an article or a preposition, as
+ * Where a heading's words stand as a heading: not after an article or a preposition, as
  * "WITH THE JUDGMENT OF THE COURT" or "BY ORDER OF THE PRESIDENT" do in a text set in capitals.
  */
-function headingAt(text: string, pattern: RegExp): number | undefined {
-  const global = new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`);
-  for (const match of text.matchAll(global)) {
-    const before = text.slice(Math.max(0, (match.index ?? 0) - 12), match.index);
-    if (!/\b(?:THE|A|AN|ITS|THIS|THAT|SAID|SUCH|BY|WITH|IN|OF|TO|LA|LE|L['’]|DU|UN|UNE|CET|CETTE|PAR)\s+$/i.test(before)) return match.index;
-  }
-  return undefined;
+function headingsAt(text: string, pattern: RegExp): number[] {
+  return [...text.matchAll(new RegExp(pattern.source, 'g'))].map((match) => match.index)
+    .filter((at) => !/\b(?:THE|A|AN|ITS|THIS|THAT|SAID|SUCH|BY|WITH|IN|OF|TO|LA|LE|L['’]|DU|UN|UNE|CET|CETTE|PAR)\s+$/i.test(text.slice(Math.max(0, at - 12), at)));
+}
+
+type CourtDocument = 'judgment' | 'opinion' | 'order';
+
+/**
+ * What a court document calls itself, with the words that follow it: its chamber, its date.
+ *
+ * EUR-Lex's rendition of the older case law describes the document in its metadata —
+ * `<meta name="DC.description" content="Order of the Court of 17 January 1980. - Camera
+ * Care …">` — and its text is set in capitals throughout, so a heading's words turn up in
+ * running prose: Camera Care's order says "… TO COMPLY WITH THE JUDGMENT OF THE COURT OF
+ * JUSTICE", which was read as its heading and the order was announced as a judgment, the
+ * footnote's correct "Order of the Court" flagged as a mistake. The metadata says first.
+ *
+ * Then the text. The English held only in summary opens with its name in ordinary letters, and
+ * those are read at the very start alone. Everywhere else it is a heading in capitals, and the
+ * earliest one. The Court of First Instance's of 2002 to 2010 stands behind up to 52,000
+ * characters of headnotes; so far in, a heading is one with its date straight after it.
+ */
+function documentHeading(html: string): { type: CourtDocument; text: string } | undefined {
+  const described = /<meta\s+name="DC\.description"\s+content="\s*((?:Judgment|Order|Opinion)\b[^"]{0,200})/i.exec(html.slice(0, 5_000));
+  const text = described ? decodeHtml(described[1]) : decodeHtml(html.slice(0, 200_000));
+  const named = (described ? /^(Judgment|Order|Opinion)\b/i : /^(Judgment|Order|Opinion) of (?:the|Mr|Mrs|Ms|Advocate)\b/).exec(text);
+  if (named) return { type: named[1].toLowerCase() as CourtDocument, text: text.slice(0, 200) };
+  const found = ([['opinion', OPINION_HEADING], ['order', ORDER_HEADING], ['judgment', JUDGMENT_HEADING]] as const)
+    .flatMap(([type, pattern]) => headingsAt(text, pattern).map((at) => ({ type, at, text: text.slice(at, at + 200) })))
+    .sort((a, b) => a.at - b.at);
+  return found.find((heading) => heading.at < 30_000 || WRITTEN_DATE.test(heading.text));
 }
 
 /**
@@ -995,27 +1026,13 @@ function headingAt(text: string, pattern: RegExp): number | undefined {
  * `JUDGMENT OF THE COURT (Grand Chamber)`, `OPINION OF ADVOCATE GENERAL RANTOS delivered on
  * 15 December 2022`, `ORDER OF THE PRESIDENT OF THE GENERAL COURT`, or the French.
  *
- * Capitals only, and the earliest heading wins, because the lower-case phrases turn up in
- * every judgment's own text ("after hearing the Opinion of the Advocate General"). Checked on
- * 2026-09-17 against every document in the local cache and the corpus: each heading found
- * agreed with its CELEX sector. Older documents open with no such heading at all, and for
- * those this says nothing rather than guessing.
+ * Capitals only, but for a document's first words, because the lower-case phrases turn up in
+ * every judgment's own text ("after hearing the Opinion of the Advocate General"). Checked
+ * against every court document held here: each heading found agrees with its CELEX sector. A
+ * few open with no such heading at all, and for those this says nothing rather than guessing.
  */
-export function documentTypeOf(html: string): 'judgment' | 'opinion' | 'order' | undefined {
-  // EUR-Lex's rendition of the older case law describes the document in its metadata —
-  // `<meta name="DC.description" content="Order of the Court of 17 January 1980. - Camera
-  // Care …">` — and its text is set in capitals throughout, so a heading's words turn up in
-  // running prose: Camera Care's order says "… TO COMPLY WITH THE JUDGMENT OF THE COURT OF
-  // JUSTICE", which was read as its heading and the order was announced as a judgment, the
-  // footnote's correct "Order of the Court" flagged as a mistake. The metadata says first.
-  const described = /<meta\s+name="DC\.description"\s+content="\s*(Judgment|Order|Opinion)\b/i.exec(html.slice(0, 5_000));
-  if (described) return described[1].toLowerCase() as 'judgment' | 'order' | 'opinion';
-  const text = decodeHtml(html.slice(0, 200_000)).slice(0, 30_000);
-  const found = ([['opinion', OPINION_HEADING], ['order', ORDER_HEADING], ['judgment', JUDGMENT_HEADING]] as const)
-    .map(([type, pattern]) => ({ type, at: headingAt(text, pattern) }))
-    .filter((heading): heading is { type: 'judgment' | 'opinion' | 'order'; at: number } => heading.at !== undefined)
-    .sort((a, b) => a.at - b.at);
-  return found[0]?.type;
+export function documentTypeOf(html: string): CourtDocument | undefined {
+  return documentHeading(html)?.type;
 }
 
 const MONTH_NAMES = [
@@ -1031,12 +1048,7 @@ const WRITTEN_DATE = new RegExp(String.raw`\b(\d{1,2})(?:\s?er)?\s+(${MONTH_NAME
  * grounds is never taken for it; where none stands there, nothing is said.
  */
 export function documentDateOf(html: string): string | undefined {
-  const described = /<meta\s+name="DC\.description"\s+content="\s*((?:Judgment|Order|Opinion)\b[^"]{0,200})/i.exec(html.slice(0, 5_000));
-  const text = described ? decodeHtml(described[1]) : decodeHtml(html.slice(0, 200_000)).slice(0, 30_000);
-  const heading = described ? 0 : [OPINION_HEADING, ORDER_HEADING, JUDGMENT_HEADING]
-    .map((pattern) => headingAt(text, pattern)).filter((at): at is number => at !== undefined).sort((a, b) => a - b)[0];
-  if (heading === undefined) return undefined;
-  const date = WRITTEN_DATE.exec(text.slice(heading, heading + 200));
+  const date = WRITTEN_DATE.exec(documentHeading(html)?.text ?? '');
   if (!date) return undefined;
   const month = MONTH_NAMES.findIndex((names) => names.includes(date[2].toLowerCase())) + 1;
   return `${date[3]}-${String(month).padStart(2, '0')}-${date[1].padStart(2, '0')}`;
@@ -1058,7 +1070,33 @@ export function documentDateOf(html: string): string | undefined {
 // The list runs on past a comma where another case number follows it, so a joined heading is
 // read whole: "In Joined Cases 89/85, 104/85, … and 125/85 to 129/85" (Wood Pulp) was read
 // to its first comma, and a citation of 129/85 was said to show another case's passage.
-const CASE_HEADING = /\b(?:In\s+(?:Joined\s+)?Cases?|IN\s+(?:JOINED\s+)?CASES?|Dans\s+(?:l['’]affaire|les\s+affaires(?:\s+jointes)?)|DANS\s+(?:L['’]AFFAIRE|LES\s+AFFAIRES(?:\s+JOINTES)?))\s+((?:[^,;:]|,(?=\s*(?:[CT]\s?[-‑–—]\s?)?\d{1,4}\/\d{2})){1,400})/;
+//
+// CK Telecoms is headed "In Case‑376/20 P," on EUR-Lex, the court's letter left out.
+const CASE_HEADING = /\b(?:In\s+(?:Joined\s+)?Cases?|IN\s+(?:JOINED\s+)?CASES?|Dans\s+(?:l['’]affaire|les\s+affaires(?:\s+jointes)?)|DANS\s+(?:L['’]AFFAIRE|LES\s+AFFAIRES(?:\s+JOINTES)?))(?:\s+|[-‑–—](?=\d))((?:[^,;:]|,(?=\s*(?:[CT]\s?[-‑–—]\s?)?\d{1,4}\/\d{2})){1,400})/g;
+
+/** What a heading goes on with, and a paragraph of the grounds that opens "In Case …" does not: the proceeding, or a party. */
+const HEADING_GOES_ON = /\b(?:REQUESTS?|REFERENCES?|APPEALS?|ACTIONS?|APPLICATIONS?|PROCEEDINGS|DEMANDES?|POURVOIS?|RECOURS|REQU[EÊ]TES?|(?:established|residing) (?:in|at)|represented by|REPRESENTED BY|repr[ée]sent[ée]e?s? par)\b/;
+
+/**
+ * A document's own "In Case …" heading: the first there is in its opening, or behind the
+ * headnotes or the table of contents that a quarter of the judgments held here begin with.
+ */
+function caseHeadingIn(text: string): { at: number; cases: string } | undefined {
+  for (const match of text.matchAll(CASE_HEADING)) {
+    if (match.index < 4_000 || HEADING_GOES_ON.test(text.slice(match.index, match.index + 800))) return { at: match.index, cases: match[1] };
+  }
+  return undefined;
+}
+
+const LISTED_CASE = String.raw`(?:[CT]\s?[-‑–—]\s?)?\d{1,4}/\d{2}(?!\d)(?:\s?(?:P\(R\)|RENV|DEP|REV|OP|PPU|P|R)(?![\w(]))?`;
+const LISTED_CASES = String.raw`${LISTED_CASE}(?:(?:\s*,\s*|\s+(?:and|to|et|à)\s+)${LISTED_CASE})*`;
+
+/**
+ * The case a document's first words name: "Case T-201/04 Microsoft Corp. v Commission", as the
+ * renditions of 2002 to 2010 begin, some after "Arrêt de la Cour"; or, held only in summary,
+ * "Judgment of … 13 September 2010 – Éditions Jacob v Commission (Case T-279/04)".
+ */
+const OPENS_WITH_ITS_CASE = new RegExp(String.raw`^(?:(?:Arrêt|Ordonnance|Judgment|Order)\b(?:[^.,;:(]{0,60}?\s|.{0,300}?\())?(?:Joined\s+Cases|Cases?|Affaires?(?:\s+jointes)?)\s+(${LISTED_CASES})`);
 
 /**
  * An Advocate General's opinion names its case differently: "OPINION OF ADVOCATE GENERAL
@@ -1075,22 +1113,26 @@ const OPINION_OPENING = /\b(?:OPINION|Opinion)\s+of\s+(?:(?:Mr|Mrs|Ms)\.?\s+)?(?
 const OPINION_CASE = /\b(?:Joined\s+)?(?:Cases?|Affaires?(?:\s+jointes)?)\s+((?:[^;:().]|\.(?!\s))[^;:()]{0,400}?)(?=[;:()]|\.\s|\.?$)/i;
 
 function caseNumbersIn(html: string): string[] {
-  const opening = decodeHtml(html.slice(0, 60_000)).slice(0, 4_000);
+  const text = decodeHtml(html.slice(0, 200_000));
+  const opening = text.slice(0, 4_000);
   // An opinion only where its heading comes first: a judgment of the Reports era lists the
   // opinions delivered in its cases after its own heading — "Arrêt de la Cour Joined Cases
   // C-204/00 P, … Opinion of Advocate General Ruiz-Jarabo Colomer delivered on 11 February 2003
-  // in Case C-204/00 P" (Aalborg Portland) — and that is not the document's heading.
-  const found = OPINION_OPENING.exec(opening);
+  // in Case C-204/00 P" (Aalborg Portland) — and that is not the document's heading. Nor is it
+  // where the case comes first and the opinion is listed under it, as in Cementbouw (C-202/06 P).
+  const first = OPENS_WITH_ITS_CASE.exec(opening)?.[1];
+  const found = first ? null : OPINION_OPENING.exec(opening);
   const judgmentFirst = found ? /\b(?:JUDGMENT|Judgment|ARR[ÊE]T|Arr[êe]t|ORDER|Order|ORDONNANCE|Ordonnance)\b/.exec(opening.slice(0, found.index)) : null;
   const opinion = found && !judgmentFirst ? found : null;
-  const list = opinion
-    ? OPINION_CASE.exec(opening.slice(opinion.index))?.[1] ?? ''
-    : CASE_HEADING.exec(opening)?.[1] ?? '';
+  const lists = opinion
+    ? [OPINION_CASE.exec(opening.slice(opinion.index))?.[1]]
+    : [first, caseHeadingIn(text)?.cases];
   // The older renderings also name the group in the title line — "… v Commission. - Joined
   // cases 89, 104, 114, 116, 117 and 125 to 129/85." — where the heading below lists it party
   // by party ("In Joined Cases wood pulp 89/85, ( 1 ) A. Ahlstroem …"). Both are read.
-  const title = /\s-\s+(?:Joined\s+cases|Cases?)\s+([^.]{1,300}?)\.\s/i.exec(opening)?.[1] ?? '';
-  return [...numbersListed(list), ...(title ? numbersListed(title) : [])];
+  // The oldest titles write the number with a hyphen: "Joined cases 6 and 7-73."
+  const title = /\s-\s+(?:Joined\s+cases|Cases?)\s+([^.]{1,300}?)\.+\s/i.exec(opening)?.[1].replace(/(?<![\d-])(\d{1,4})-(\d{2})(?!\d)/g, '$1/$2');
+  return [...new Set([...lists, title].flatMap((list) => numbersListed(list ?? '')))];
 }
 
 function numbersListed(list: string): string[] {
@@ -1147,7 +1189,9 @@ function sharingTheirYear(list: string): string[] {
  * "and Others" is not part of the name: it stands for parties the heading lists one by one.
  */
 function headingNames(html: string, caseName: string): boolean {
-  const opening = decodeHtml(html.slice(0, 60_000)).slice(0, 6_000).toLowerCase();
+  const text = decodeHtml(html.slice(0, 200_000));
+  const heading = caseHeadingIn(text)?.at ?? 0;
+  const opening = (text.slice(0, 6_000) + text.slice(heading, heading + 6_000)).toLowerCase();
   const words = (caseName.toLowerCase().match(/\p{L}{4,}/gu) ?? []).filter((word) => !/^(?:others|another|autres)$/.test(word));
   return words.length > 0 && words.every((word) => opening.includes(word));
 }
@@ -1538,8 +1582,14 @@ function commissionUrl(lookup: EuLookup): string {
     : `https://competition-cases.ec.europa.eu/search?query=${encodeURIComponent(lookup.value)}`;
 }
 
-function retryDelay(response: Response | undefined, attempt: number): number {
-  const retryAfter = response?.headers.get('retry-after');
+/**
+ * The longest a lookup waits before asking again, since every other lookup is waiting behind
+ * it. A service that asks to be left alone for longer is left alone.
+ */
+const MAX_RETRY_WAIT_MS = 10_000;
+
+function retryDelay(answer: Answer | undefined, attempt: number): number {
+  const retryAfter = answer?.headers.get('retry-after');
   if (retryAfter && /^\d+$/.test(retryAfter)) return Number(retryAfter) * 1000;
   return Math.min(8_000, 400 * 2 ** attempt);
 }
@@ -1616,7 +1666,7 @@ export function parseLookup(input: unknown): EuLookup | undefined {
  * the field is left out rather than filled with a guess.
  */
 export function createApiHealthCheck(env: Record<string, string | undefined> = process.env) {
-  const commit = env.IBID_COMMIT ?? env.RENDER_GIT_COMMIT;
+  const commit = env.IBID_COMMIT?.trim() || env.RENDER_GIT_COMMIT?.trim();
   return { status: 'ok' as const, ...(commit ? { commit: commit.slice(0, 40) } : {}) };
 }
 
@@ -1654,7 +1704,7 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
    * of the key is caller-supplied; an unbounded map of previews was a weakness this
    * repository had already written down against itself (`docs/DATA-FLOW.md`).
    */
-  const previewCache = new Map<string, SourcePreview>();
+  const previewCache = new Map<string, { preview: SourcePreview; until: number }>();
   /**
    * Which rendition documents of a given year turned out to have.
    *
@@ -1706,12 +1756,11 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
     return run;
   }
 
-  async function fetchEurLex(url: string, rendition: Rendition, conditional: Record<string, string> = {}): Promise<Response> {
+  async function fetchEurLex(url: string, rendition: Rendition, conditional: Record<string, string> = {}): Promise<Answer> {
     for (let attempt = 0; ; attempt += 1) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      let answer: Answer | undefined;
       try {
-        const response = await fetcher(url, {
+        answer = await fetchText(fetcher, url, {
           headers: {
             Accept: rendition.accept,
             'Accept-Language': CELLAR_LANGUAGE[rendition.language],
@@ -1719,16 +1768,13 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
             ...conditional,
             ...options.eurLexHeaders,
           },
-          signal: controller.signal,
-        });
-        if (response.ok || (response.status !== 429 && response.status < 500) || attempt >= maxRetries) return response;
-        await sleep(retryDelay(response, attempt));
+        }, timeoutMs);
       } catch (error) {
         if (attempt >= maxRetries) throw error;
-        await sleep(retryDelay(undefined, attempt));
-      } finally {
-        clearTimeout(timer);
       }
+      const delay = retryDelay(answer, attempt);
+      if (answer && (answer.ok || (answer.status !== 429 && answer.status < 500) || attempt >= maxRetries || delay > MAX_RETRY_WAIT_MS)) return answer;
+      await sleep(delay);
     }
   }
 
@@ -1805,8 +1851,8 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
 
   const BOT_PAGE = 'EUR-Lex/CELLAR did not return a recognisable document (possibly a bot-verification page).';
 
-  async function acceptDocument(target: CellarTarget, key: string, rendition: Rendition, response: Response): Promise<LoadedDocument> {
-    const html = await response.text();
+  async function acceptDocument(target: CellarTarget, key: string, rendition: Rendition, answer: Answer, preferredAskedAt?: number): Promise<LoadedDocument> {
+    const html = answer.text;
     // A 200 without a recognisable document body is CELLAR's bot-verification page, not a
     // format-availability issue — the other Accept header would not help, and would cost
     // another request against the same block.
@@ -1815,9 +1861,10 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
     formatByYear.set(target.year, rendition.accept);
     await documentStore.set(key, {
       html,
-      etag: response.headers.get('etag') ?? undefined,
-      lastModified: response.headers.get('last-modified') ?? undefined,
+      etag: answer.headers.get('etag') ?? undefined,
+      lastModified: answer.headers.get('last-modified') ?? undefined,
       fetchedAt: verifiedAt,
+      ...(preferredAskedAt !== undefined ? { preferredAskedAt } : {}),
     });
     return { html, language: languageOf(html) ?? rendition.language, verifiedAt, url: target.url };
   }
@@ -1852,18 +1899,18 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
     target: CellarTarget, rendition: Rendition, key: string, stored: StoredDocument,
     conditional: Record<string, string>,
   ): Promise<LoadedDocument | undefined> {
-    let response = await fetchEurLex(target.url, rendition, conditional);
+    let answer = await fetchEurLex(target.url, rendition, conditional);
     // CELLAR holding two manifestations answers the confirmation with the same `300` list it
     // answered the first request with (see `probeCellar`). Giving up on it turned every look
     // after the first into a link — Electrabel (EU:T:2012:672) was found once and never
     // again. The same manifestation is followed, and asked the same conditional question.
-    if (response.status === 300) {
-      const chosen = manifestationFor(await response.text().catch(() => ''), rendition);
+    if (answer.status === 300) {
+      const chosen = manifestationFor(answer.text, rendition);
       if (!chosen) return undefined;
-      response = await fetchEurLex(chosen, rendition, conditional);
+      answer = await fetchEurLex(chosen, rendition, conditional);
     }
 
-    if (response.status === 304) {
+    if (answer.status === 304) {
       // Deliberately before any read of the body: a 304 has none. Running the
       // document-shape check on it would reject every revalidated document as
       // unrecognisable and send the reviewer to a link, having just been told by CELLAR
@@ -1872,12 +1919,12 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
       await documentStore.set(key, { ...stored, fetchedAt: verifiedAt });
       return { html: stored.html, language: languageOf(stored.html) ?? rendition.language, verifiedAt, url: target.url };
     }
-    if (response.ok) return acceptDocument(target, key, rendition, response);
-    if (response.status === 404 || response.status === 300) {
+    if (answer.ok) return acceptDocument(target, key, rendition, answer, stored.preferredAskedAt);
+    if (answer.status === 404 || answer.status === 300) {
       await documentStore.delete(key);
       return undefined;
     }
-    throw new Error(`EUR-Lex/CELLAR lookup failed (${response.status}).`);
+    throw new Error(`EUR-Lex/CELLAR lookup failed (${answer.status}).`);
   }
 
   /**
@@ -1908,11 +1955,11 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
     // is kept, and reported only if no rendition answers.
     let failure: Error | undefined;
     for (const rendition of renditions) {
-      let response = await fetchEurLex(target.url, rendition);
-      if (response.status === 404) {
+      let answer = await fetchEurLex(target.url, rendition);
+      if (answer.status === 404) {
         // CELLAR has never heard of this identifier: no other rendition of it can exist,
         // and the three remaining probes would only spell out what this one already said.
-        if (NO_SUCH_DOCUMENT.test(await response.text().catch(() => ''))) return 'unknown';
+        if (NO_SUCH_DOCUMENT.test(answer.text)) return 'unknown';
         continue;
       }
       // CELLAR holding two manifestations of the document answers `300` with a list of them
@@ -1923,20 +1970,22 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
       // failure, below, and not a document CELLAR does not have. Taken for the second, a short
       // outage on the ECLI's own file had the case number asked instead, and its document shown
       // under a warning that EUR-Lex holds nothing under the ECLI.
-      if (response.status === 300) {
-        const chosen = manifestationFor(await response.text().catch(() => ''), rendition);
+      if (answer.status === 300) {
+        const chosen = manifestationFor(answer.text, rendition);
         if (!chosen) continue;
-        response = await fetchEurLex(chosen, rendition);
-        if (response.status === 404 || response.status === 300) continue;
+        answer = await fetchEurLex(chosen, rendition);
+        if (answer.status === 404 || answer.status === 300) continue;
       }
       // Only a plain `500`: a `502`, `503` or `504` is the service in trouble, not one
       // rendition, and asking it for three more would only add to the load.
-      if (response.status === 500) {
-        failure = new Error(`EUR-Lex/CELLAR lookup failed (${response.status}).`);
+      if (answer.status === 500) {
+        failure = new Error(`EUR-Lex/CELLAR lookup failed (${answer.status}).`);
         continue;
       }
-      if (!response.ok) throw new Error(`EUR-Lex/CELLAR lookup failed (${response.status}).`);
-      return acceptDocument(target, documentKey(target, rendition), rendition, response);
+      if (!answer.ok) throw new Error(`EUR-Lex/CELLAR lookup failed (${answer.status}).`);
+      // Another language was asked for first, and this one stands in for it.
+      const standsIn = rendition.language !== renditions[0].language;
+      return acceptDocument(target, documentKey(target, rendition), rendition, answer, standsIn ? now() : undefined);
     }
     if (failure) throw failure;
     return 'unread';
@@ -2056,23 +2105,46 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
     return false;
   }
 
+  /** The renditions a reviewer would rather have than this one: those in a language preferred to its. */
+  function preferredTo(rendition: Rendition, target: CellarTarget): Rendition[] {
+    const rank = (language: SourceLanguage) => preferredLanguages.indexOf(language);
+    return renditionsFor(target.year).filter((other) => rank(other.language) < rank(rendition.language));
+  }
+
+  /**
+   * A text held in another language than the preferred one is a stand-in: the English was not
+   * published yet, or CELLAR failed on it that day. It used to be confirmed and shown from then
+   * on, and the English never asked for again. Now it is, once an hour at most — an English
+   * that fails for good would otherwise cost every look at the document its retries.
+   */
   async function loadHeldOrProbe(targets: readonly CellarTarget[]): Promise<LoadedDocument> {
     for (const target of targets) {
       for (const rendition of renditionsFor(target.year)) {
         const key = documentKey(target, rendition);
-        const stored = await documentStore.get(key);
-        if (!stored) continue;
+        const held = await documentStore.get(key);
+        if (!held) continue;
 
-        const conditional = conditionalHeaders(stored);
+        const preferred = preferredTo(rendition, target);
+        const due = preferred.length > 0 && now() - (held.preferredAskedAt ?? -Infinity) >= STAND_IN_MS;
+        const conditional = conditionalHeaders(held);
         // Held, with no validator to confirm it by. An EU legal text does not change — a
         // directive is amended by another instrument with its own CELEX, and a judgment is
         // never rewritten — so this is served rather than downloaded again, dated with the
         // last time it genuinely was confirmed rather than with now. Every real CELLAR
         // response carries an ETag, so this is the path for a store written by something
         // else, not the ordinary one.
-        if (!conditional) return { html: stored.html, language: languageOf(stored.html) ?? rendition.language, verifiedAt: stored.fetchedAt, url: target.url };
+        const asHeld = { html: held.html, language: languageOf(held.html) ?? rendition.language, verifiedAt: held.fetchedAt, url: target.url };
+        if (!conditional && !due) return asHeld;
 
         return onTheWire(async () => {
+          let stored = held;
+          if (due) {
+            const found = await probeCellar(target, preferred).catch(() => undefined);
+            if (found && typeof found !== 'string') return found;
+            stored = { ...held, preferredAskedAt: now() };
+            await documentStore.set(key, stored);
+          }
+          if (!conditional) return asHeld;
           const confirmed = await revalidate(target, rendition, key, stored, conditional);
           return confirmed ?? probeEveryTarget(targets);
         });
@@ -2106,18 +2178,18 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
    * `documentKey`) and the excerpt is cut out of it locally, so a judgment cited twenty
    * times in a brief is retrieved once.
    */
-  function previewKey(celex: string, lookup: EuLookup, source: SourcePreview['source']): string {
+  function previewKey(lookup: EuLookup): string {
     // The whole lookup, not a list of its fields. A list has to be extended with every field
     // that comes to matter, and it was not: the lettered point was added to the locator and
     // not here, so once "Article 6(1)(a)" of the GDPR had been asked for, "Article 6(1)(f)"
     // was answered with point (a), labelled as the passage cited — for every reviewer the
     // server had, confirmed live on 29 December 2026. A spelling that differs without changing
     // the answer costs one conditional request; a field left out costs a wrong passage.
-    return JSON.stringify([celex, source, lookup]);
+    return JSON.stringify(lookup);
   }
 
-  function rememberPreview(key: string, preview: SourcePreview): void {
-    previewCache.set(key, preview);
+  function rememberPreview(key: string, preview: SourcePreview, until: number): void {
+    previewCache.set(key, { preview, until });
     // Insertion-ordered, so the first key is the oldest. One at a time is enough: entries
     // only ever arrive one at a time.
     if (previewCache.size > MAX_CACHED_PREVIEWS) {
@@ -2127,9 +2199,9 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
   }
 
   async function resolveCellarPreview(celex: string, lookup: EuLookup, source: SourcePreview['source']): Promise<SourcePreview> {
-    const key = previewKey(celex, lookup, source);
+    const key = previewKey(lookup);
     const cached = previewCache.get(key);
-    if (cached) return cached;
+    if (cached && now() < cached.until) return cached.preview;
 
     // Read here, before a French text or another case's document can take this one's place. Only
     // what CELLAR said when it was asked by the ECLI: that the document came from another address
@@ -2219,7 +2291,9 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
     // that rests on something EUR-Lex did not have, or a request that failed, is true of now: it
     // said that an ECLI was unknown, or that only a summary was published, long after it was not.
     const untranslated = Boolean(options.translate) && preview.language === 'fr' && !preview.translation;
-    if (!ecliNotFound && !ecliUnread && !incomplete && !untranslated) rememberPreview(key, preview);
+    // One from a text in another language is kept only for as long as that text stands in.
+    const until = language === preferredLanguages[0] ? Infinity : now() + STAND_IN_MS;
+    if (!ecliNotFound && !ecliUnread && !incomplete && !untranslated) rememberPreview(key, preview, until);
     return preview;
   }
 
@@ -2459,18 +2533,21 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
     const pinpointed = lookup.locator?.kind === 'point' || (lookup.locator?.kind === 'section' && lookup.locator.sections?.length);
     if (lookup.locator && pinpointed && decisions.length <= MAX_DECISION_CANDIDATES) {
       // Recitals or numbered sections: the same reading of every candidate, anchored differently.
-      const sections = lookup.locator.kind === 'section' ? (lookup.locator.sections ?? []).slice(0, MAX_RUNS) : [];
-      const runs = lookup.locator.kind === 'point'
-        ? contiguousRuns(lookup.paragraphs?.length ? lookup.paragraphs : expandRange(lookup.locator.start, lookup.locator.end)).slice(0, MAX_RUNS)
+      const allSections = lookup.locator.kind === 'section' ? lookup.locator.sections ?? [] : [];
+      const allRuns = lookup.locator.kind === 'point'
+        ? contiguousRuns(lookup.paragraphs?.length ? lookup.paragraphs : expandRange(lookup.locator.start, lookup.locator.end))
         : [];
+      const sections = allSections.slice(0, MAX_RUNS);
+      const runs = allRuns.slice(0, MAX_RUNS);
+      const limits = { maxLength: MAX_EXCERPT, more: allSections.length > sections.length || allRuns.length > runs.length };
       const wanted = sections.length ? sections.map((section) => (section.to ? `${section.from}–${section.to}` : section.from)) : runs.map(runLabel);
       const locate = (text: string) => {
-        if (sections.length) return locateSections(text, sections, { maxLength: MAX_EXCERPT });
-        const located = locateRecitals(text, runs, { maxLength: MAX_EXCERPT });
-        return { excerpt: located.excerpt, unlocated: located.unlocated.map(runLabel) };
+        if (sections.length) return locateSections(text, sections, limits);
+        const located = locateRecitals(text, runs, limits);
+        return { ...located, unlocated: located.unlocated.map(runLabel) };
       };
 
-      const read: Array<{ decision: CommissionDecision; readable: boolean; verifiedAt: number; text: string; passage?: string; unlocated: string[]; aboutAnother: boolean }> = [];
+      const read: Array<{ decision: CommissionDecision; readable: boolean; verifiedAt: number; text: string; passage?: string; truncated?: true; unlocated: string[]; aboutAnother: boolean }> = [];
       for (const decision of decisions) {
         const loaded = await loadDecisionText(decision.url, confirm);
         if (!loaded) continue;
@@ -2482,6 +2559,7 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
           verifiedAt: loaded.verifiedAt,
           text: loaded.text,
           passage: located?.excerpt,
+          truncated: located?.truncated,
           unlocated: located ? located.unlocated : wanted,
           aboutAnother: loaded.readable && refersToEarlierDecision(loaded.text),
         });
@@ -2516,6 +2594,7 @@ export function createEuSourceResolver(options: ResolverOptions = {}) {
       if (chosen && !chosen.aboutAnother) {
         return marked([{
           ...previewOf(chosen), excerpt: chosen.passage as string, passage: 'cited' as const,
+          ...(chosen.truncated ? { truncated: true } : {}),
           ...(chosen.unlocated.length ? { unlocated: chosen.unlocated } : {}),
         }]);
       }

@@ -200,6 +200,9 @@ export function citationKey(citation: CitationContext, footnoteId: string): stri
   return `${footnoteId}-${citation.index}-${citation.value}`;
 }
 
+/** Whether an Advocate General is named before the name, and no document: his Opinion, or the judgment. */
+const opinionOrJudgment = (citation: CitationContext) => citation.otherDocument === 'opinion' && Boolean(citation.candidates?.length);
+
 /**
  * How far a confirmation reaches.
  *
@@ -209,9 +212,39 @@ export function citationKey(citation: CitationContext, footnoteId: string): stri
  * the same document are two different citations that merely happen to be spelled the same.
  * Keying those by their text would take one reviewer's decision about footnote 13 and apply
  * it, unasked and invisibly, to every other `Ibid.` in the document.
+ *
+ * And the words around a name can say that it stands for something else. "Intel, recital 920" is
+ * not the judgment chosen for "Intel", nor is "Opinion of Advocate General Wahl in Intel": a
+ * choice carries only between uses of the name that mean the same kind of document. One order of
+ * a case says nothing of the next, and "AG Wahl in Intel" is his Opinion in one footnote and the
+ * judgment that followed him in another, so those are settled where they stand.
  */
 export function confirmationKey(citation: CitationContext, footnoteId: string): string {
-  return citation.backReference ? citationKey(citation, footnoteId) : citation.value.toLowerCase();
+  if (citation.backReference || citation.otherDocument === 'order' || opinionOrJudgment(citation)) return citationKey(citation, footnoteId);
+  const offered = new Set(citation.candidates?.map((candidate) => candidate.documentType));
+  const kindOffered = offered.size === 1 && !offered.has('judgment') ? [...offered][0] : undefined;
+  const meant = citation.otherDocument ?? citation.pinpointMismatch ?? kindOffered;
+  return `${citation.value.toLowerCase()}${meant ? ` (${meant})` : ''}`;
+}
+
+/** The citation as the reviewer settled it. The date its own footnote gives is still the footnote's. */
+export function confirmedAs(citation: CitationContext, candidate: CitationCandidate): CitationContext {
+  return {
+    ...citation, ...candidate, statedDate: citation.statedDate ?? candidate.statedDate,
+    status: 'resolved', resolutionMethod: 'user_confirmed', candidates: undefined,
+  };
+}
+
+/**
+ * The passage a resolved citation points at, in a form two citations can be compared in.
+ *
+ * Every identifier it has, and the date: a case number and the CELEX derived from it are the
+ * same for both judgments in T-286/09, given in 2014 and in 2022, and only the ECLI or the date
+ * says which. And the whole of the pinpoint, down to the letter and the "et seq.".
+ */
+export function passageCited(citation: CitationContext): string {
+  const { source, celex, ecli, caseNumber, documentType, statedDate, decisionDate, locator, pinpoint } = citation;
+  return JSON.stringify([source, celex, ecli, caseNumber, celex ?? ecli ?? caseNumber ?? citation.value, documentType, statedDate, decisionDate, locator, pinpoint]);
 }
 
 export function curiaSearchUrl(query: string): string {
@@ -335,6 +368,13 @@ export function unresolvedMessage(citation: CitationContext): string {
     return citation.backReference
       ? `"${citation.value}" cites ${what}, but what it points back to is a judgment, which has none — ${meant} is meant, and the document does not say which.`
       : `"${citation.value}" cites ${what}, but the authority this document gives that name is a judgment, which has none — ${meant} is meant, and the document does not say which.`;
+  }
+  if (opinionOrJudgment(citation)) {
+    return `"${citation.value}" stands after an Advocate General's name here: that can be the Opinion or the judgment, and the text does not say which.`;
+  }
+  if (citation.otherDocument) {
+    const what = { order: 'an order', opinion: "an Advocate General's Opinion", judgment: 'a judgment' }[citation.otherDocument];
+    return `This cites ${what} in "${citation.value}", and nothing in this document says which.`;
   }
   if (citation.status === 'unconfirmed_suggestion') {
     return `This document does not define "${citation.value}". Ibid recognises the name from its list of frequently cited cases — confirm before relying on it.`;

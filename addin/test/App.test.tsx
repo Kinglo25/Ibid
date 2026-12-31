@@ -152,7 +152,7 @@ describe('the pane, rendered', () => {
   });
 
   describe('the language of the passage', () => {
-    test('a French-only passage is shown in French and says so', async () => {
+    test('a French passage is shown in French and says so', async () => {
       // What the reviewer must never do is read this as English. No translator is
       // configured, so the authentic text is what there is - labelled, not disguised.
       servingDocuments([frenchJudgment]);
@@ -161,7 +161,9 @@ describe('the pane, rendered', () => {
       await showEveryFootnote(user);
       await user.click((await findChip('Ibid.'))[0]);
 
-      await screen.findByText('Published only in French. Shown in the official language.');
+      // Not "published only in French": the English can be a summary without the paragraph, or
+      // one that EUR-Lex failed to deliver.
+      await screen.findByText('This is the official French text: EUR-Lex gave no English text to show this passage from.');
       assert.ok(screen.getByText(/Par lettre du 24 juin 2016/));
     });
 
@@ -174,7 +176,7 @@ describe('the pane, rendered', () => {
       await user.click((await findChip('Ibid.'))[0]);
 
       await screen.findByText(/Nor is that retention of data/);
-      absent(screen.queryByText(/Published only in French/));
+      absent(screen.queryByText(/official French text/));
     });
 
     test('a machine translation is marked as not authentic and links to the French', async () => {
@@ -191,7 +193,7 @@ describe('the pane, rendered', () => {
       await screen.findByText(/this is not the authentic text/);
       const link = screen.getByRole('link', { name: 'Open the official version' });
       assert.equal(link.getAttribute('href'), 'https://eur-lex.europa.eu/official-fr');
-      absent(screen.queryByText(/Published only in French/));
+      absent(screen.queryByText(/official French text/));
     });
   });
 

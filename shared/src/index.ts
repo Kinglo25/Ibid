@@ -97,6 +97,8 @@ export type CitationCandidate = {
   /** As on `CitationMatch`: without it, a joined case confirmed by hand opened nothing. */
   alternativeCelexes?: string[];
   documentType?: CuriaDocumentType;
+  /** As on `CitationMatch`: without it, nothing held the document opened by hand against its date. */
+  statedDate?: string;
 };
 
 export type CitationMatch = {
@@ -215,6 +217,16 @@ export type CitationMatch = {
    * the decision — and was opened as the judgment's paragraph 920.
    */
   pinpointMismatch?: 'recital' | 'article';
+  /**
+   * Set on a short form left unresolved because the words before it name a document of the case
+   * other than the one this document cites, and which it is cannot be told: "Order of the President
+   * of the General Court in Intel v Commission, paragraph 5", where only the judgment is cited. A
+   * case can hold several orders, and the General Court's hold no Opinion.
+   *
+   * With candidates beside it, the words name an Advocate General and no document: see
+   * `ADVOCATE_GENERAL_IN`.
+   */
+  otherDocument?: CuriaDocumentType;
 };
 
 export type DraftingProblem =
@@ -289,13 +301,28 @@ function segmentAt(segments: Array<{ start: number; end: number }>, index: numbe
 const PINPOINT_KEYWORD = String.raw`(?:\b(?:points?|paragraphs?|paras\.?|para\.|pt\.?|articles?|art\.|recitals?|consid[ée]rants?)|§{1,2}|¶{1,2})`;
 /** A month as English or French writes it. */
 const MONTH = String.raw`(?:January|February|March|April|May|June|July|August|September|October|November|December|janvier|f[ée]vrier|mars|avril|mai|juin|juillet|ao[ûu]t|septembre|octobre|novembre|d[ée]cembre)`;
+/** Or cut short, with its stop or without. */
+const SHORT_MONTH = String.raw`(?:Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec|janv|f[ée]vr|avr|juill|d[ée]c)\b\.?`;
+/** An English date with the month first, up to its year: "January 26, ", "Jan. 26th ". */
+const MONTH_THEN_DAY = String.raw`(?:${MONTH}|${SHORT_MONTH})\s+\d{1,2}(?:st|nd|rd|th)?,?\s+`;
+/**
+ * A date in every spelling that can only be one day: "26 January 2022", "1er août 2018", "26th of
+ * January 2022", "26 Jan. 2022", "January 26, 2022", "26.01.2022". Never "06/12/2017", which is a
+ * day in December or in June according to who wrote it.
+ *
+ * Everything that reads a date reads this. The patterns each had their own, knew the first two
+ * spellings alone, and in the others "Opinion of 9.12.2021, Servizio Elettrico Nazionale,
+ * C-377/20, point 5" opened point 5 of the judgment, and "paragraph 72, and 09.11.1983, Michelin"
+ * cited a paragraph 9.
+ */
+const WRITTEN_DATE = String.raw`(?:\d{1,2}(?:st|nd|rd|th|er)?\s+(?:of\s+)?(?:${MONTH}|${SHORT_MONTH})\s+\d{4}|${MONTH_THEN_DAY}\d{4}|\d{1,2}\.\s?\d{1,2}\.\s?\d{4})`;
 /**
  * Set before a number that would continue a list of paragraphs, where it may instead be the day
  * the next decision was given: "paragraph 149, and 27 April 1994, Almelo" opened AKZO at a
  * paragraph 27 nobody cited, and then at 149. The year is asked for because the patterns ignore
  * case, and "paragraphs 12 and 13 may be read together" would otherwise lose its 13.
  */
-const NOT_A_DAY = String.raw`(?!\d{1,2}(?:st|nd|rd|th|er)?\s+${MONTH}\s+\d{4}\b)`;
+const NOT_A_DAY = String.raw`(?!${WRITTEN_DATE}\b)`;
 const PINPOINT_RANGE = String.raw`(?:\s*(?:[–—‑-]|\bto\b|à)\s*${NOT_A_DAY}\d+)?`;
 /**
  * "et seq." after a paragraph, and the forms it takes: `et seqq.`, `ff.`, and the French
@@ -343,8 +370,27 @@ const PINPOINT_BEFORE = new RegExp(`${PINPOINT_KEYWORD}\\s*(\\d+(?:\\(\\d+\\))?(
  */
 const ADJACENT_BARE_PARA = new RegExp(`^[\\s,;:]*(?:at\\s+)?para\\s+(\\d+(?:\\(\\d+\\))?${PINPOINT_RANGE}${PINPOINT_FOLLOWING}${PINPOINT_JOINER})`, 'i');
 const PINPOINT_ITEM = /^(\d+)(?:\((\d+)\))?(?:\(([a-z]{1,3})\))?(?:\s*(?:[–—‑-]|\bto\b|à)\s*(\d+))?/i;
+/** How far after a citation its pinpoint may begin. */
 const PINPOINT_SCAN_WINDOW = 160;
+/** How much further one that begins there is read, so that a list which crosses the window's edge is read to its end. */
+const PINPOINT_LIST_REACH = 400;
 const PINPOINT_BEFORE_WINDOW = 80;
+
+/**
+ * The text a pinpoint is read from, never cut inside a number. A match counts only where it begins
+ * within the window (see `beginsInWindow`).
+ *
+ * Cut at the window's edge, "paras 146 f." read as paragraph 146 alone, or 14, or 1, according to
+ * the length of the case name before it, and an "Article 82 of the EC Treaty" cut before its "of"
+ * was the act's own article 82.
+ */
+function pinpointWindow(text: string, from: number, limit: number): string {
+  let to = Math.min(limit, from + PINPOINT_SCAN_WINDOW + PINPOINT_LIST_REACH);
+  while (to < limit && /\d/.test(text[to - 1]) && /\d/.test(text[to])) to += 1;
+  return text.slice(from, to);
+}
+
+const beginsInWindow = <T extends { index: number }>(match: T | null): T | undefined => (match && match.index < PINPOINT_SCAN_WINDOW ? match : undefined);
 
 /** Guards against a mistyped or malformed range expanding into an absurd list. */
 const MAX_RANGE_SPAN = 200;
@@ -356,6 +402,20 @@ const TREATY_RANGE_MAX = 12;
 const PINPOINT_LIST_ITEM = new RegExp(String.raw`(\d+)(?:\((\d+)\))?(?:\s*(?:[–—‑-]|\bto\b|à)\s*(\d+))?(${FOLLOWING_WORDS})?`, 'gi');
 
 /**
+ * The number a range ends on. British drafting leaves out the digits the end shares with the start:
+ * "938–42" is paragraphs 938 to 942, "171-2" is 171 and 172. Read as they stand, Microsoft was shown
+ * at paragraphs 938 and 42 (Werden and others, on the 2024 draft guidelines, who write every range
+ * so). Only where a dash was written, and only where the end so completed comes after the start:
+ * "115-12" stays the two numbers it is.
+ */
+function rangeEnd(start: string, end: string, written: string): number {
+  const asWritten = Number(end);
+  if (end.length >= start.length || asWritten >= Number(start) || !/[–—‑-]/.test(written)) return asWritten;
+  const completed = Number(start.slice(0, start.length - end.length) + end);
+  return completed > Number(start) && completed - Number(start) <= MAX_RANGE_SPAN ? completed : asWritten;
+}
+
+/**
  * The list read item by item rather than split on its joiners, because French "et" is both
  * a joiner ("points 40 et 45") and the start of "et s." — splitting on it left "s." and
  * "seq." as items of their own and lost which paragraph they belonged to.
@@ -365,7 +425,7 @@ function expandPinpointList(list: string): Pinpoint {
   const following: number[] = [];
   for (const item of list.matchAll(PINPOINT_LIST_ITEM)) {
     const from = Number(item[1]);
-    const to = item[3] ? Number(item[3]) : from;
+    const to = item[3] ? rangeEnd(item[1], item[3], item[0]) : from;
     const after = item[4]?.trim();
     // Lower case only: "paragraph 12 F. Hoffmann-La Roche" is a party's initial.
     const andTheNext = after === 'f.';
@@ -428,8 +488,8 @@ function withoutOwnParagraphs(text: string): string {
 }
 
 export function parsePinpoint(text: string, index: number, limit = text.length): ParsedPinpoint | undefined {
-  const tail = withoutOwnParagraphs(unbracketRecitals(text.slice(index, Math.min(limit, index + PINPOINT_SCAN_WINDOW))));
-  const match = ADJACENT_BARE_PARA.exec(tail) ?? PINPOINT_PATTERN.exec(tail);
+  const tail = withoutOwnParagraphs(unbracketRecitals(pinpointWindow(text, index, limit)));
+  const match = ADJACENT_BARE_PARA.exec(tail) ?? beginsInWindow(PINPOINT_PATTERN.exec(tail));
   if (match && endsOnLetteredNumber(tail, match)) return undefined;
   return fromPinpointMatch(match);
 }
@@ -501,7 +561,7 @@ function frenchArticleBefore(head: string): ParsedPinpoint | undefined {
   return { locator: { kind: 'article', start: Number(match[1]), paragraph: Number(match[2]), end: undefined, ...(point ? { point } : {}) } };
 }
 
-function fromPinpointMatch(match: RegExpExecArray | null): ParsedPinpoint | undefined {
+function fromPinpointMatch(match: RegExpExecArray | null | undefined): ParsedPinpoint | undefined {
   if (!match) return undefined;
 
   const kind: CitationLocator['kind'] = /^(?:articles?|art\.)/i.test(match[0]) ? 'article' : 'point';
@@ -516,7 +576,8 @@ function fromPinpointMatch(match: RegExpExecArray | null): ParsedPinpoint | unde
     // paragraph 5. Without this the excerpt shows the whole article when the
     // lawyer asked for one paragraph of it.
     paragraph: first[2] ? Number(first[2]) : undefined,
-    end: first[4] ? Number(first[4]) : undefined,
+    // An article's range is never completed: "Article 45-6" is how a national code numbers one.
+    end: first[4] ? (kind === 'point' ? rangeEnd(first[1], first[4], first[0]) : Number(first[4])) : undefined,
   };
   if (kind === 'article' && first[3]) locator.point = first[3].toLowerCase();
   // "Art. 5 f." is Article 5 and the one after it. Shown alone, nothing said that Article 6 was
@@ -551,8 +612,8 @@ const SECTION_PINPOINT = new RegExp(
  * decision's own section 6 is a different passage that would be shown under it.
  */
 function parseSectionPinpoint(own: string): CitationLocator | undefined {
-  const window = own.slice(0, 160);
-  const match = SECTION_PINPOINT.exec(window);
+  const window = pinpointWindow(own, 0, own.length);
+  const match = beginsInWindow(SECTION_PINPOINT.exec(window));
   // An annex anywhere before the section, not only directly before it: in `Annex A,
   // paragraphs 96-100 and Section 3.1` the section is the annex's as much as the paragraphs are.
   if (!match || match[1] || /\bannex\b/i.test(window.slice(0, match.index))) return undefined;
@@ -603,13 +664,19 @@ export function resolveTwoDigitYear(twoDigitYear: string, referenceYear = new Da
 }
 
 /**
- * The procedural suffixes that follow a case number. `P` (appeal) is by far the
- * most common and appears in the everyday form of many leading citations
- * ("C-550/07 P"); dropping it silently reports a different-looking case number
- * than the one the drafter wrote. None of them change the derived CELEX, which
- * keys on court, year, and number only.
+ * The letters that follow a case number and say what kind of proceeding it is. `P` (appeal) is by
+ * far the most common and appears in the everyday form of many leading citations ("C-550/07 P");
+ * dropping it silently reports a different-looking case number than the one the drafter wrote.
+ * `P`, `PPU` (an urgent reference) and `RX` (a review) are the case itself. The others are decided
+ * by a document of their own, filed under the case's number: see `proceedingOf` and `celexForCase`.
  */
-const CASE_SUFFIX = String.raw`P\(R\)|RENV|DEP|REV|OP|P|R`;
+const CASE_SUFFIX = String.raw`P\s?\(\s?R\s?\)|P[-‑–](?:R|DEP|REV|OP)|PPU|RX(?:[-‑–]II)?|RENV|DEP|REV|INTP?|OP|P|R`;
+/**
+ * What shows that the letters are not a suffix: more of a word; "R v Secretary of State" and "P v S",
+ * where they are a party ("Case C-5/94 R v MAFF, ex parte Hedley Lomas" is no application for
+ * interim measures); "p. 5"; and "op. cit.".
+ */
+const CASE_SUFFIX_ENDS = String.raw`(?![\w(]|\.?\s+v\.?\s|\s*\(\s*(?:on\s+the\s+application|ex\s+p)|\.\s*\d|\.?\s*cit\b)`;
 /**
  * Real documents do not use a plain ASCII hyphen consistently: CURIA's own
  * XHTML renders "C‑131/12" with a non-breaking hyphen (U+2011), and en-dashes
@@ -637,9 +704,9 @@ const CASE_HYPHENS = String.raw`[-‑–—]`;
  */
 const NOT_A_CASE_NUMBER_BEFORE = String.raw`(?<!\/)`;
 const NOT_A_CASE_NUMBER_AFTER = String.raw`(?!\d|[.,]\d)`;
-const CASE_NUMBER_SOURCE = String.raw`${NOT_A_CASE_NUMBER_BEFORE}\b([CT])(?:${CASE_HYPHENS}\s?)?(\d{1,4})\/(\d{2})${NOT_A_CASE_NUMBER_AFTER}(?:\s*(${CASE_SUFFIX})(?![\w(]))?`;
+const CASE_NUMBER_SOURCE = String.raw`${NOT_A_CASE_NUMBER_BEFORE}\b([CT])(?:${CASE_HYPHENS}\s?)?(\d{1,4})\/(\d{2})${NOT_A_CASE_NUMBER_AFTER}(?:\s*(${CASE_SUFFIX})${CASE_SUFFIX_ENDS})?`;
 /** The same pattern with no capture groups, so it can be embedded in a larger one. */
-const CASE_NUMBER_INLINE = String.raw`${NOT_A_CASE_NUMBER_BEFORE}\b[CT](?:${CASE_HYPHENS}\s?)?\d{1,4}\/\d{2}${NOT_A_CASE_NUMBER_AFTER}(?:\s*(?:${CASE_SUFFIX})(?![\w(]))?`;
+const CASE_NUMBER_INLINE = String.raw`${NOT_A_CASE_NUMBER_BEFORE}\b[CT](?:${CASE_HYPHENS}\s?)?\d{1,4}\/\d{2}${NOT_A_CASE_NUMBER_AFTER}(?:\s*(?:${CASE_SUFFIX})${CASE_SUFFIX_ENDS})?`;
 
 // The separator list includes the range forms, because a joined-cases group is routinely
 // written as a span rather than a list — "Joined Cases C-87/90 to C-89/90 Verholen and
@@ -703,8 +770,25 @@ export function normaliseCaseNumber(caseNumber: string): string {
   const match = new RegExp(`^${CASE_NUMBER_SOURCE}$`, 'i').exec(caseNumber.trim());
   if (!match) return caseNumber.trim().toUpperCase();
   const [, court, number, year, suffix] = match;
-  return `${court.toUpperCase()}-${number}/${year}${suffix ? ` ${suffix.toUpperCase()}` : ''}`;
+  return `${court.toUpperCase()}-${number}/${year}${suffix ? ` ${normaliseSuffix(suffix)}` : ''}`;
 }
+
+/** `P (R)` as `P(R)`, and any hyphen in `P-R` as the plain one. */
+const normaliseSuffix = (suffix: string) => suffix.toUpperCase().replace(/[‑–]/g, '-').replace(/\s+/g, '');
+
+/**
+ * The proceeding a case number names beside the case itself, or nothing: `R` for interim measures
+ * (`T-201/04 R`, `C-639/23 P(R)`, `C-404/04 P-R`), `RENV`, `DEP`, and so on. `P`, `PPU` and `RX` say
+ * how the case came to the Court, and name no other document.
+ */
+function proceedingOf(caseNumber: string): string | undefined {
+  const suffix = new RegExp(`^${CASE_NUMBER_SOURCE}$`, 'i').exec(caseNumber.trim())?.[4];
+  const kind = suffix && normaliseSuffix(suffix).replace(/^P(?:-(?=.)|\(R\)$)/, (appeal) => (appeal === 'P(R)' ? 'R' : ''));
+  return kind && !/^(?:P|PPU|RX(?:-II)?)$/.test(kind) ? kind : undefined;
+}
+
+/** An application for interim measures is decided by an order, whether or not the footnote says so. */
+const isInterimMeasures = (caseNumber: string) => proceedingOf(caseNumber) === 'R';
 
 /**
  * A case number identifies the *case*; the CELEX sector identifies which document within
@@ -758,14 +842,24 @@ export function celexForCase(
   // T-624/15 RENV) named the judgment its own appeal had annulled — measured against
   // CELLAR's declared ECLIs on 24 November 2026. A judgment only: anything else given on a
   // renvoi is numbered among the case's other documents, and which one is not written down.
-  const kind = suffix?.toUpperCase();
+  const kind = suffix ? proceedingOf(caseNumber) : undefined;
   if (kind === 'RENV') return documentType === 'judgment' ? `${celex}(01)` : undefined;
-  // Costs, revision and opposition are proceedings on a case already decided, under its
-  // number, and their documents are filed among its own the same way. No rule says where, so
+  // Interim measures are ordered, never adjudged: `T-201/04 R` as a judgment opened the 2007
+  // judgment in Microsoft for the order of 2004. The order's own sector is right where a footnote
+  // calls it one (measured on seven such cases on 30 December 2026), but not always: `62004TO0201`
+  // is the order on the interventions, and the measures are in `(02)`. So it is derived only for a
+  // stated order, whose date is then held against the document's.
+  if (kind === 'R') return documentType === 'order' ? celex : undefined;
+  // Costs, revision, interpretation and opposition are proceedings on a case already decided, under
+  // its number, and their documents are filed among its own the same way. No rule says where, so
   // none is guessed: the ECLI, where the footnote gives one, or the CURIA link.
-  if (kind === 'DEP' || kind === 'REV' || kind === 'OP') return undefined;
+  if (kind) return undefined;
   return celex;
 }
+
+/** The CELEX of a citation as `documentTypeNear` read it: an order nobody called one is not derived. */
+const celexForStated = (caseNumber: string, { stated, ...options }: { documentType: CuriaDocumentType; stated: boolean; court?: string }) =>
+  (isInterimMeasures(caseNumber) && !stated ? undefined : celexForCase(caseNumber, options));
 
 /** The court an ECLI names: `ECLI:EU:T:2024:431` is the General Court, whatever the prose says. */
 function courtFromEcli(ecli: string): string | undefined {
@@ -776,14 +870,32 @@ function courtFromEcli(ecli: string): string | undefined {
 // French as EUR-Lex prints it: "l’avocat", the typographic apostrophe, and "l’avocate générale";
 // "mes conclusions" as well as "ses". Read for the straight apostrophe alone, every French
 // citation of an opinion was a judgment, and one without its ECLI opened the judgment.
-//
-// An Advocate General writes "my Opinion in Cartes Bancaires"; everyone else writes "his
-// Opinion in", "her Opinion in", or just "Opinion in". None of those name the office, which
-// is all this pattern used to look for, so an opinion cited that way derived the judgment's
-// CELEX — a well-formed identifier for the very document the citation was distinguishing
-// itself from. Four of these were found by running detection over the Court's own drafting
-// and asking CELLAR what each derived identifier really was.
-const OPINION_SIGNAL = /\bopinion of (?:the )?(?:advocate general|AG)\b|\b(?:advocate general|AG)'?s?\s+opinion\b|\b(?:my|his|her|their|its)\s+opinion\b|\bopinion in\s+(?!case\b)|\bconclusions?\s+de\s+l['’]\s*avocate?\s+g[ée]n[ée]rale?\b|\b(?:mes|ses|nos|leurs)\s+conclusions\b/i;
+const OPINION_SIGNAL = /\bopinion of (?:the )?(?:advocate general|AG)\b|\b(?:advocate general|AG)(?:(?:\s+[\p{L}’'-]+){1,3}['’]s|['’]?s?)\s+opinion\b|\bconclusions?\s+de\s+l['’]\s*avocate?\s+g[ée]n[ée]rale?\b|\b(?:mes|ses|nos|leurs)\s+conclusions\b/iu;
+/**
+ * What can stand before "order" or a small "opinion" that is a document. "The Court established a
+ * new legal order in Case 26/62" is none, and derived an order of the Court's for Van Gend en Loos;
+ * nor is "a different opinion in Bronner, C-7/97".
+ */
+const BEFORE_A_DOCUMENT = String.raw`(?<=(?:^\s*|[^\p{L}\d\s]\s*|(?:^|[^\p{L}])(?:[Tt]he|[Aa]n|[Ii]ts|[Hh]is|[Hh]er|[Tt]heir|[Mm]y|s|[Bb]y|[Ii]n|[Tt]o|[Oo]f|[Ss]ee|[Aa]lso|[Aa]nd|[Oo]r|[Cc]f|[Ff]rom|[Ww]ith|[Cc]ompare|[Cc]ontrast|[Ii]nterim|[Mm]easures|[Cc]osts|[Rr]easoned|[Ss]uspension)\s+))`;
+/**
+ * An opinion that does not name the office. An Advocate General writes "my Opinion in Cartes
+ * Bancaires"; everyone else writes "his Opinion in", "her Opinion in", or just "Opinion in". Read
+ * for the office alone, one cited that way derived the judgment's CELEX — a well-formed identifier
+ * for the very document the citation was distinguishing itself from. Four of these were found by
+ * running detection over the Court's own drafting and asking CELLAR what each derived identifier
+ * really was.
+ *
+ * "In my opinion, that follows from Case C-252/21" is the writer's own view, and opened the Opinion
+ * for the judgment. So the word has its capital — as every such opinion in the 95 documents read
+ * does but one — or is followed by the case it was given in. Never "its": that is the Court's own
+ * ("its Opinion 1/20"), a committee's or an authority's.
+ */
+const OPINION_IN_A_CASE = new RegExp(
+  String.raw`\b(?:[Mm]y|[Hh]is|[Hh]er|[Tt]heir)\s+(?:Opinions?\b|opinions?(?=\s+(?:in\s+(?:the\s+)?(?:(?:[Jj]oined\s+)?[Cc]ases?\s|["“‘«]?\p{Lu})|(?:of|dated|delivered)\s+(?:on\s+)?\d)))`
+  + String.raw`|\bOpinions?\s+in\s+(?=(?:the\s+)?(?:(?:[Jj]oined\s+)?[Cc]ases?\s|["“‘«]?\p{Lu}))`
+  + String.raw`|${BEFORE_A_DOCUMENT}(?<!\b(?:of|reasoned)\s|['’]s\s)opinion\s+in\s+(?=["“‘«]?(?!Cases?\b|Joined\b)\p{Lu})`,
+  'u',
+);
 /**
  * "Opinion of 9 December 2021, Servizio Elettrico Nazionale, C-377/20": an Advocate General's,
  * dated the way a judgment is. Read as a judgment, it opened paragraph 48 of the judgment.
@@ -797,7 +909,7 @@ const OPINION_SIGNAL = /\bopinion of (?:the )?(?:advocate general|AG)\b|\b(?:adv
  */
 const DATED_OPINION = new RegExp(
   String.raw`(?<=(?:^|[^\p{L}\d\s]|\/\d{2}(?:\s?P)?|:\d+)\s*|\b(?:[Ii]n|[Tt]he|[Aa]n|[Ss]ee|[Aa]lso|[Aa]nd|[Cc]f|[Hh]is|[Hh]er|[Tt]o|[Bb]y|[Ww]ith|[Ff]rom|[Oo]r|[Cc]ompare|[Cc]ontrast)\s+)`
-  + String.raw`\bOpinions? (?:of|dated) \d{1,2}\s+\p{L}+\s+\d{4}`
+  + String.raw`\bOpinions? (?:of|dated) (?:\d{1,2}\s+\p{L}+\s+\d{4}|${WRITTEN_DATE})`
   + String.raw`(?=\s*(?:$|[.;:)\]]|[,(]?\s*(?:in\s+)?(?:["“‘«]?\p{Lu}|(?:joined\s+)?cases?\b|(?:points?|paras?|paragraphs?)\b)))`,
   'u',
 );
@@ -819,13 +931,69 @@ function isDatedOpinionAt(text: string, index: number): boolean {
 // "Order of the President of…" and "Order of [date]". A citation is named for its document
 // in whatever way the drafter reached for, and each way missed is a whole class of orders
 // derived under the judgment sector.
-const ORDER_SIGNAL = /\border of (?:the (?:(?:vice-?)?president of the )?(?:court|general court)|\d{1,2}\s+\S+\s+\d{4})\b|\border in (?:joined )?cases?\b|\bordonnance\s+(?:du\s+(?:vice-)?pr[ée]sident|de\s+la\s+cour|dans\s+l['’]affaire|du\s+\d{1,2})\b/i;
+const ORDER_SIGNAL = new RegExp(
+  String.raw`\border of (?:the (?:(?:vice-?)?president of the )?(?:court|general court)|\d{1,2}\s+\S+\s+\d{4}|${WRITTEN_DATE})\b`
+  + String.raw`|(?<!\b(?:legal|public|that|this|same|chronological|numerical|alphabetical|reverse) )\border in (?:joined )?cases?\b`
+  + String.raw`|\bordonnance\s+(?:du\s+(?:vice-)?pr[ée]sident|de\s+la\s+cour|dans\s+l['’]affaire|du\s+\d{1,2})\b`,
+  'i',
+);
 // The affirmative counterpart. It records that the type was *stated*, and it stands in the way
 // of a word further off: "judgments of 6 September 2017, Intel, C-413/14 P, contrary to the
 // Opinion of Advocate General Wahl" is the judgment.
-const JUDGMENT_SIGNAL = /\bjudgments? of (?:the (?:court|general court)|\d{1,2}\s+\S+\s+\d{4})\b|\bjudgments? in (?:joined )?cases?\b|\barr[êe]t\s+(?:de\s+la\s+cour|du\s+\d{1,2})\b/i;
-const DOCUMENT_SIGNALS = ([['opinion', OPINION_SIGNAL], ['opinion', DATED_OPINION], ['order', ORDER_SIGNAL], ['judgment', JUDGMENT_SIGNAL]] as const)
+const JUDGMENT_SIGNAL = new RegExp(
+  String.raw`\bjudgments? of (?:the (?:court|general court)|\d{1,2}\s+\S+\s+\d{4}|${WRITTEN_DATE})\b`
+  + String.raw`|\bjudgments? in (?:joined )?cases?\b|\barr[êe]t\s+(?:de\s+la\s+cour|du\s+\d{1,2})\b`,
+  'i',
+);
+const DOCUMENT_SIGNALS = ([['opinion', OPINION_SIGNAL], ['opinion', OPINION_IN_A_CASE], ['opinion', DATED_OPINION], ['order', ORDER_SIGNAL], ['judgment', JUDGMENT_SIGNAL]] as const)
   .map(([type, pattern]) => [type, new RegExp(pattern.source, `${pattern.flags}g`)] as const);
+
+/** An EU court or institution named after "the", as against "the Court of Appeal", "the High Court", "le Tribunal de commerce". */
+const EU_COURT_AFTER_ARTICLE = new RegExp(
+  String.raw`^(?:(?:(?:Vice-?\s?)?Pr[ée]sidente?\s+(?:of\s+(?:the\s+)?|du\s+|de\s+la\s+))?(?:\p{L}+\s+Chamber\s+of\s+the\s+)?`
+  + String.raw`(?:General\s+Court|Court(?:\s+of\s+(?:Justice|First\s+Instance))?|Cour(?:\s+de\s+justice)?|Tribunal(?:\s+de\s+premi[èe]re\s+instance)?|Civil\s+Service\s+Tribunal|CJEU|ECJ|CFI|CJUE|CJCE|TUE|TPI(?:CE)?)`
+  + String.raw`(?!\p{L}|\s+(?:\p{Lu}|of\s+\p{Lu}|d['’]|de\s+(?:commerce|cassation|grande|\p{Lu})|du\s+travail|(?:supr[êe]me|constitutionnel|administrati|judiciaire|f[ée]d[ée]ral|sup[ée]rieur|cantonal|arbitral)))`
+  + String.raw`|(?:Vice-?\s?)?Pr[ée]sidente?(?!\s+(?:of|du|de)\b)|(?:Grand|Full|\p{L}+)\s+Chamber\b|Judge\s+hearing|Registrar|Advocates?[-\s]General|(?:European\s+)?(?:Commission|Council|Parliament|Union)\b|EU\b)`,
+  'u',
+);
+const REST_OF_A_DATE = new RegExp(String.raw`^(?:(?:er)?\s+(?:${MONTH}|${SHORT_MONTH})\s+|\.\s?\d{1,2}\.\s?)\d{4}`, 'i');
+/** What follows the date of an order for reference, or of a national court's other decisions. */
+const REFERRED_AFTER_DATE = /^[\s,(]*(?:(?:which\s+was|qui\s+(?:a\s+[ée]t[ée]|est))\s+)?(?:received|lodged|registered|referred|parvenue?s?|re[çc]ue?s?|d[ée]pos[ée]e?s?|enregistr[ée]e?s?)(?!\p{L})/iu;
+const COURT_AFTER_DATE = /^[\s,(]*(?:(?:made|given|delivered|handed\s+down|issued|adopted|rendue?s?|prononc[ée]e?s?)\s+)?(?:(?:of|by|de|par)\s+)?(?:(?:the|la|le|du)\s+|l['’]\s*)/u;
+const NATIONAL_COURT = /^(?:(?:national|referring)\s+court|juridiction\s+(?:nationale|de\s+renvoi)|cour\s+(?:d['’]appel|de\s+cassation|supr[êe]me)|tribunal\s+(?:de\s+(?:commerce|grande\s+instance)|administratif|judiciaire))(?!\p{L})/u;
+
+/**
+ * Whether the words of a decision that end at `end` — on its date, or on its court — go on to say
+ * that a national court gave it.
+ *
+ * "By order of 24 March 2021 the Oberlandesgericht Düsseldorf referred the question that became Case
+ * C-252/21": the order made the citation one of an order of the Court of Justice, and its date the
+ * date of the document cited. Every judgment on a reference opens so ("By order of 31 January 1990,
+ * which was received at the Court Registry on 14 February 1990, the Oberlandesgericht Muenchen …").
+ */
+function isANationalCourts(text: string, end: number): boolean {
+  // French signals stop at the day: "ordonnance du 24" of "ordonnance du 24 mars 2021, la Cour de cassation".
+  const after = text.slice(end, end + 140).replace(REST_OF_A_DATE, '');
+  if (/\bcourt?$/i.test(text.slice(Math.max(0, end - 6), end)) && /^\s+(?:of\s+(?!Justice\b|First\s+Instance\b)\p{Lu}|d['’]appel|de\s+cassation|supr[êe]me)/u.test(after)) return true;
+  if (REFERRED_AFTER_DATE.test(after)) return true;
+  const article = COURT_AFTER_DATE.exec(after);
+  if (!article) return false;
+  const named = after.slice(article[0].length);
+  if (NATIONAL_COURT.test(named)) return true;
+  // "12 June 2014, the Intel judgment" names the decision, and "the Kennel Club v OHIM" the case.
+  return /^\p{Lu}/u.test(named) && !EU_COURT_AFTER_ARTICLE.test(named) && !/^(?:(?:\p{Lu}[\p{L}\d’'.-]*|and|of|de|du)\s+){1,6}(?:(?:judgment|order|ruling|decision|opinion|case)\b|v\.?\s)/u.test(named);
+}
+
+/** The words in `text` between `from` and `to` that say what kind of court document is meant, in order. */
+function documentSignals(text: string, from: number, to: number): Array<{ type: CuriaDocumentType; at: number; end: number }> {
+  // Read with a little of what stands on either side, which is where it shows whose opinion it is.
+  const lead = Math.max(0, from - 20);
+  const window = text.slice(lead, to + 20);
+  return DOCUMENT_SIGNALS
+    .flatMap(([type, pattern]) => [...window.matchAll(pattern)].map((hit) => ({ type, at: lead + (hit.index ?? 0), end: lead + (hit.index ?? 0) + hit[0].length })))
+    .filter((signal) => signal.at >= from && signal.end <= to && (signal.type === 'opinion' || !isANationalCourts(text, signal.end)))
+    .sort((a, b) => a.at - b.at);
+}
 
 /**
  * Whether a case other than the one being read is named in `text`: an ECLI, or a case number that
@@ -855,11 +1023,18 @@ const caseDigits = (numbers: readonly string[]) => new Set(numbers.map((number) 
  */
 const OPENS_A_SENTENCE = /^(?:Judgments?|Orders?|Opinions?|Arr[êe]ts?|Ordonnances?|Conclusions|Voir|Le|La|Les|Dans|Par|Compare|Advocates?|Likewise)$/;
 
+/** Where the last sentence of `text` begins. */
+function lastSentenceStart(text: string): number {
+  let start = 0;
+  for (let end = sentenceEndIn(text); end >= 0; end = sentenceEndIn(text.slice(start))) start += end + 1;
+  return start;
+}
+
 function sentenceEndIn(text: string): number {
   for (const stop of text.matchAll(/([\p{L}\d.’']*)[.!?]["”’')\]]*\s+(?=["“‘'(]?(\p{Lu}[\p{L}’']*))/gu)) {
     const [, before, next] = stop;
-    if (/^(?:vs?|c)$/i.test(before)) continue;
-    const abbreviated = /^(?:\p{L}|.*\.\p{L}+|\p{Lu}\p{Ll}{1,3})$/u.test(before);
+    if (/^(?:vs?|c)$/i.test(before) || /^(?:Co|Corp|Inc|Ltd|LLC|KG|GmbH)$/.test(next)) continue;
+    const abbreviated = /^(?:\p{L}|etc|.*\.\p{L}+|\p{Lu}\p{Ll}{1,3})$/u.test(before);
     if (abbreviated && !OPENS_A_SENTENCE.test(next) && !SENTENCE_OPENER.test(next)) continue;
     return (stop.index ?? 0) + before.length;
   }
@@ -887,6 +1062,17 @@ const CITING_BRACKET_SOURCE = String.raw`[(\[]\s*(?:citing|quoting|referring\s+t
 /** Between a word and a citation, what gives the word to an authority cited by name in between: "Opinion of Advocate General Kokott in British Airways, point 28, and Case C-62/86, AKZO". */
 const ANOTHER_AUTHORITY_BETWEEN = new RegExp(String.raw`;|${NEXT_CASE_SOURCE}|${CITING_BRACKET_SOURCE}|${CITED_PASSAGE_SOURCE}\s*,?\s*\b(?:and|et)\b`, 'iu');
 
+const ANOTHER_DATE_LISTED = new RegExp(String.raw`\b(?:and|et)\s+(?:(?:of|du)\s+)?${WRITTEN_DATE}`, 'i');
+/** A passage said to be of the document named next: "points 59 to 62 of the" before "Opinion of Advocate General Wahl". */
+const PASSAGE_OF = new RegExp(String.raw`(?:${PINPOINT_KEYWORD}|\bparas?\b)\s*\d+${PINPOINT_RANGE}${PINPOINT_FOLLOWING}${PINPOINT_JOINER}\s+(?:of|in|de|des|du)\s+(?:the\s+|l['’]\s*|la\s+)?$`, 'i');
+/**
+ * Whether a word written after a citation is said of it: set off from it by a comma, a bracket or a
+ * dash — "C-413/14 P (Opinion of Advocate General Wahl)" — or named as what a passage is of. In
+ * "Case C-413/14 P Intel v Commission, contrary to the Opinion of Advocate General Wahl in that
+ * case" it is not, and the judgment was opened as the Opinion it departs from.
+ */
+const saidOfTheCitation = (between: string) => /[,([–—-]\s*(?:the\s+|l['’]\s*)?$/i.test(between) || PASSAGE_OF.test(between);
+
 /**
  * Scans the text immediately around a case citation for wording that
  * identifies it as an Advocate General opinion or a procedural order rather
@@ -904,27 +1090,21 @@ const ANOTHER_AUTHORITY_BETWEEN = new RegExp(String.raw`;|${NEXT_CASE_SOURCE}|${
  * citation is known by, which may stand between its word and itself.
  */
 function documentTypeNear(text: string, index: number, matchLength: number, own: readonly string[]): { documentType: CuriaDocumentType; stated: boolean } {
-  // Read with a little of what stands on either side, which is where it shows whose opinion it is.
-  const signalsIn = (from: number, to: number) => {
-    const lead = Math.max(0, from - 20);
-    const window = text.slice(lead, to + 20);
-    return DOCUMENT_SIGNALS
-      .flatMap(([type, pattern]) => [...window.matchAll(pattern)].map((hit) => ({ type, at: lead + (hit.index ?? 0), end: lead + (hit.index ?? 0) + hit[0].length })))
-      .filter((signal) => signal.at >= from && signal.end <= to)
-      .sort((a, b) => a.at - b.at);
-  };
-
-  const before = signalsIn(Math.max(0, index - 200), index + matchLength).filter((signal) => signal.at <= index).at(-1);
+  const before = documentSignals(text, Math.max(0, index - 200), index + matchLength).filter((signal) => signal.at <= index).at(-1);
   if (before) {
     const between = text.slice(before.end, index);
-    if (!ANOTHER_AUTHORITY_BETWEEN.test(between) && sentenceEndIn(between) < 0 && !namesAnotherCase(between, own)) return { documentType: before.type, stated: true };
+    // "Opinion of Advocate General Wahl, and 3 July 1991, AKZO": the date opens another decision,
+    // which one opinion or one order is not.
+    const listed = before.type !== 'judgment' && ANOTHER_DATE_LISTED.test(between);
+    if (!listed && !ANOTHER_AUTHORITY_BETWEEN.test(between) && sentenceEndIn(between) < 0 && !namesAnotherCase(between, own)) return { documentType: before.type, stated: true };
   }
 
   const end = index + matchLength;
   const after = text.slice(end, end + 100);
   const stops = [after.search(NEXT_DOCUMENT), withoutOwnParagraphs(after).search(CITED_PASSAGE), sentenceEndIn(after)].filter((stop) => stop >= 0);
-  const [next] = signalsIn(end, end + Math.min(after.length, ...stops));
-  return next ? { documentType: next.type, stated: true } : { documentType: 'judgment', stated: false };
+  const [next] = documentSignals(text, end, end + Math.min(after.length, ...stops));
+  if (next && saidOfTheCitation(text.slice(end, next.at))) return { documentType: next.type, stated: true };
+  return { documentType: own.some(isInterimMeasures) ? 'order' : 'judgment', stated: false };
 }
 
 function labelForDocumentType(documentType: CuriaDocumentType, defaultLabel: string): string {
@@ -939,13 +1119,14 @@ function labelForDocumentType(documentType: CuriaDocumentType, defaultLabel: str
  * Only these separators are accepted; a bare "c." (French) is too easily an
  * initial or an abbreviation to be worth the false positives.
  */
-const PARTY_SEPARATOR = /\s+(?:v\.?|vs\.?|contre)\s+/i;
+// Not the "v." of a German judgment's date: "Urt. v. 10.09.2024, C-48/22 P – Google und Alphabet/Kommission".
+const PARTY_SEPARATOR = /\s+(?:v\.?(?!\s*\d{1,2}\.\s?(?:\d|\p{L}))|vs\.?|contre)\s+/iu;
 /** A bracket after a case name that says which formation sat, not what the case is called. */
 const COURT_FORMATION = /\b(?:chambers?|chambres?|full\s+court|court|cour|tribunal|pl[ée]ni[èe]re|assembl[ée]e|formation)\b/i;
 /** The French form of the separator: `Intel/Commission`, `Commission/Italie`. One slash, between two names. */
 const FRENCH_PARTY_SEPARATOR = /(?<=[\p{L}.)])\s?\/\s?(?=\p{Lu})/u;
 const CASE_GROUP_PREFIX = new RegExp(
-  String.raw`^(?:(?:joined\s+)?(?:cases?|affaires?(?:\s+jointes?)?)\s+)?(?:(?:${CASE_NUMBER_INLINE}|\d{1,3}\/\d{2}(?![\d\/]))(?:\s*(?:,|and|et|&|to|à)\s*)?)+`,
+  String.raw`^(?:(?:joined\s+)?(?:cases?|affaires?(?:\s+jointes?)?)\s+)?(?:(?:${CASE_NUMBER_INLINE}|\d{1,3}\/\d{2}(?![\d\/])(?:\s*(?:${CASE_SUFFIX})${CASE_SUFFIX_ENDS})?)(?:\s*(?:,|and|et|&|to|à)\s*)?)+(?:\s*[–—-]\s*)?`,
   'i',
 );
 const DOCUMENT_PREFIX = /^(?:judgments?|orders?|opinions?|arr[êe]ts?|ordonnances?|conclusions)\b/i;
@@ -979,6 +1160,8 @@ function looksLikeCaseName(candidate: string): boolean {
   // the exact shape of a short-form citation, and reported it as an authority to resolve.
   // Case names *ending* in one ("Michelin II") are untouched: this matches the whole span.
   if (/^[IVXLCDM]+$/.test(candidate)) return false;
+  // Nor does a German judgment's date: "Urt. v. 16.09.2008".
+  if (/\sv\.\s*\d/.test(candidate)) return false;
   if (DOCUMENT_PREFIX.test(candidate) || NOT_A_CASE_NAME.test(candidate)) return false;
   // "Commission", "Council", a bare Member State: these end hundreds of cases and name
   // none of them. Reached via a real document, where "Akzo Nobel v Commission, para. 40"
@@ -1026,8 +1209,14 @@ const CASE_KEYWORD_ONLY = /^(?:joined\s+)?(?:cases?|affaires?(?:\s+jointes?)?)$/
 function caseNameBefore(text: string, index: number, segmentStart: number): string | undefined {
   // A term defined between the case number and the ECLI is not the name: "(6/72, ci-après
   // l’« arrêt Continental Can », EU:C:1973:22)" names its case before the number.
-  const before = text.slice(Math.max(segmentStart, index - 240), index).replace(/[\s,;:]+$/, '')
+  const reached = text.slice(Math.max(segmentStart, index - 240), index).replace(/[\s,;:]+$/, '')
     .replace(new RegExp(`${DEFINITION_CLAUSE_SOURCE}$`, 'i'), '').replace(/[\s,;:]+$/, '');
+  // Nor is it in the sentence before: "Post Danmark I (n 35) para. 22. See also Case 280/08 P
+  // Deutsche Telekom v Commission EU:C:2010:603" was one name from "Post Danmark" on (Akman and
+  // others, on the 2024 draft guidelines).
+  const sentence = reached.slice(lastSentenceStart(reached)).trimStart();
+  // "Order of December 9, 2021, Servizio Elettrico Nazionale": the date's comma parts nothing.
+  const before = sentence.replace(new RegExp(`\\b${MONTH_THEN_DAY}(?=\\d{4})`, 'gi'), (date) => date.replace(',', ' '));
   const fragments = before.split(/[,;(]/).map((fragment) => fragment.trim());
 
   let cursor = fragments.length - 1;
@@ -1060,7 +1249,7 @@ function caseNameBefore(text: string, index: number, segmentStart: number): stri
     }
   }
   if (nickname && cursor > 0) {
-    const parties = tidyCaseName(fragments[cursor - 1]);
+    const parties = tidyCaseName(tidyCaseName(fragments[cursor - 1]).replace(CASE_GROUP_PREFIX, ''));
     if (PARTY_SEPARATOR.test(parties) && looksLikeCaseName(parties)) {
       return COURT_FORMATION.test(nickname[1]) ? parties : `${parties} (${nickname[1].trim()})`;
     }
@@ -1145,13 +1334,14 @@ const REGULATION_WORDS = /regulation|règlement/i;
 const RECOMMENDATION_WORDS = /recommendation|recommandation/i;
 const ACT_KEYWORDS = 'Directive|Regulation|Règlement|Decision|Décision|Recommendation|Recommandation';
 
-function celexForAct(kind: string, year: string, number: string): string {
-  // Confirmed live: recommendations use sector letter 'H' (e.g. 32003H0361
-  // resolves; the 'D' used for decisions 404s for the same number/year).
-  const sector = DIRECTIVE_WORDS.test(kind) ? 'L' : REGULATION_WORDS.test(kind) ? 'R'
-    : RECOMMENDATION_WORDS.test(kind) ? 'H' : 'D';
-  return `3${year}${sector}${number.padStart(4, '0')}`;
-}
+/**
+ * The letter a kind of act has in its CELEX. Confirmed live: recommendations use 'H' (e.g.
+ * 32003H0361 resolves; the 'D' used for decisions 404s for the same number/year).
+ */
+const actSector = (kind: string): string => (DIRECTIVE_WORDS.test(kind) ? 'L' : REGULATION_WORDS.test(kind) ? 'R'
+  : RECOMMENDATION_WORDS.test(kind) ? 'H' : 'D');
+
+const celexForAct = (kind: string, year: string, number: string): string => `3${year}${actSector(kind)}${number.padStart(4, '0')}`;
 
 const TREATY_CELEX_YEAR = '2016';
 
@@ -1352,9 +1542,10 @@ function commissionCaseTail(text: string, from: number, limit: number): string {
   // And no further than the sentence: `Case M.567 – Lyonnaise des Eaux / Northumbrian Water.
   // The application of Article 21 EUMR has also been considered …` gave the 1995 decision the
   // Merger Regulation's Article 21. Read after the blanking, so a date inside a parenthesis
-  // (`decision of 20.07.1999`) does not end it.
+  // (`decision of 20.07.1999`) does not end it. The full stop is kept, because it can be the
+  // pinpoint's own: "recitals 344 f. See also Case M.8084" is recitals 344 and 345.
   const sentence = blanked.search(new RegExp(SENTENCE_BREAK.source));
-  return sentence >= 0 ? blanked.slice(0, sentence) : blanked;
+  return sentence >= 0 ? blanked.slice(0, sentence + 1) : blanked;
 }
 
 
@@ -1363,6 +1554,16 @@ const DECISION_MONTHS: Record<string, number> = {
   janvier: 1, 'février': 2, fevrier: 2, mars: 3, avril: 4, mai: 5, juin: 6, juillet: 7, 'août': 8, aout: 8, septembre: 9, octobre: 10, novembre: 11, 'décembre': 12, decembre: 12,
 };
 
+/** The day a `WRITTEN_DATE` names, as `YYYY-MM-DD`, or nothing where there is no such day. */
+function isoDate(written: string | undefined): string | undefined {
+  const [first, ...rest] = written?.match(/\d+/g) ?? [];
+  const word = written && /\p{L}{3,}/u.exec(written)?.[0].toLowerCase();
+  const month = word ? DECISION_MONTHS[Object.keys(DECISION_MONTHS).find((name) => name.startsWith(word)) ?? ''] : Number(rest[0]);
+  const [day, year] = [Number(first), rest.at(-1)];
+  if (year?.length !== 4 || !(month >= 1 && month <= 12) || !(day >= 1 && day <= 31)) return undefined;
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
 /**
  * "decision of 24 March 2004", "Decision C(2018) 4761 final of 18 July 2018", "décision de la
  * Commission du 24 mars 2004": the decision's own date, where the words naming it stand before
@@ -1370,7 +1571,7 @@ const DECISION_MONTHS: Record<string, number> = {
  * has to be "decision" — and nor is a decision's across another case: "Decision of 24 March
  * 2004 in Case M.3333 and Case AT.37792" dates M.3333, not AT.37792.
  */
-const COMMISSION_DECISION_DATE = /\b(?:decision|d[ée]cision)\b[^;]{0,80}?\b(?:of|du)\s+(\d{1,2})(?:st|nd|rd|th|er)?\s+([A-Za-zÀ-ÿ]+)\s+(\d{4})\b/gi;
+const COMMISSION_DECISION_DATE = new RegExp(String.raw`\b(?:decision|d[ée]cision)\b[^;]{0,80}?\b(?:of|du)\s+(${WRITTEN_DATE})\b`, 'gi');
 
 function decisionDateBefore(text: string, index: number, floor: number): string | undefined {
   const start = Math.max(floor, index - 200);
@@ -1378,12 +1579,11 @@ function decisionDateBefore(text: string, index: number, floor: number): string 
   let last: RegExpExecArray | undefined;
   for (const match of head.matchAll(COMMISSION_DECISION_DATE)) last = match as RegExpExecArray;
   if (!last) return undefined;
-  const month = DECISION_MONTHS[last[2].toLowerCase()];
-  const day = Number(last[1]);
-  if (!month || day < 1 || day > 31) return undefined;
   const between = head.slice((last.index ?? 0) + last[0].length);
-  if (new RegExp(NEXT_AUTHORITY.source, 'i').test(between)) return undefined;
-  return `${last[3]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  // "Case COMP/M.4533, SCA/P&G, Commission decision of September 5, 2007, para. 118. See, more
+  // recently, … M.10920": the date is that of the decision its own sentence cites.
+  if (new RegExp(NEXT_AUTHORITY.source, 'i').test(between) || sentenceEndIn(between) >= 0) return undefined;
+  return isoDate(last[1]);
 }
 
 const optionalDate = (date: string | undefined) => (date ? { decisionDate: date } : {});
@@ -1397,8 +1597,8 @@ const optionalDate = (date: string | undefined) => (date ? { decisionDate: date 
  * draft merger guidelines cite an annex this way.
  */
 function commissionCasePinpoint(own: string): ParsedPinpoint | undefined {
-  const window = withoutOwnParagraphs(unbracketRecitals(own.slice(0, PINPOINT_SCAN_WINDOW)));
-  const match = ADJACENT_BARE_PARA.exec(window) ?? PINPOINT_PATTERN.exec(window);
+  const window = withoutOwnParagraphs(unbracketRecitals(pinpointWindow(own, 0, own.length)));
+  const match = ADJACENT_BARE_PARA.exec(window) ?? beginsInWindow(PINPOINT_PATTERN.exec(window));
   if (!match || endsOnLetteredNumber(window, match)) return undefined;
   if (/\bannex\b/i.test(window.slice(0, match.index))) return undefined;
   return fromPinpointMatch(match);
@@ -1454,12 +1654,12 @@ const UNDER_ANOTHER_ACT = /\b(?:under|pursuant\s+to|laid\s+down\s+in|referred\s+
 const ACT_ABBREVIATION = /^(?:\s*\([^()\s]{1,4}\))*\s+[A-Z][A-Z0-9]{1,5}(?![\p{L}\d])/u;
 
 function provisionOfAnotherInstrument(text: string, end: number, limit: number): boolean {
-  const tail = text.slice(end, Math.min(limit, end + PINPOINT_SCAN_WINDOW));
-  const match = PINPOINT_PATTERN.exec(tail);
-  if (match === null) return false;
-  const rest = tail.slice((match.index ?? 0) + match[0].length);
+  const tail = pinpointWindow(text, end, limit);
+  const match = beginsInWindow(PINPOINT_PATTERN.exec(tail));
+  if (!match) return false;
+  const rest = tail.slice(match.index + match[0].length);
   return PROVISION_OF_ANOTHER_INSTRUMENT.test(rest)
-    || (UNDER_ANOTHER_ACT.test(tail.slice(0, match.index ?? 0)) && ACT_ABBREVIATION.test(rest));
+    || (UNDER_ANOTHER_ACT.test(tail.slice(0, match.index)) && ACT_ABBREVIATION.test(rest));
 }
 
 type NumberAt = { index: number; length: number; caseNumber: string };
@@ -1501,7 +1701,8 @@ function preGeneralCourtNumbers(scanned: string, ecliYear: number): NumberAt[] {
   return found.filter((_, at) => accepted[at]).map(({ index, length, caseNumber }) => ({ index, length, caseNumber }));
 }
 
-const DECISION_DATE = new RegExp(String.raw`\b(\d{1,2})(?:er)?\s+${MONTH}\s+(\d{3,5})(?!\d)`, 'gi');
+/** A decision's date, a year mistyped by a digit with it: "12 June 20224". */
+const DECISION_DATE = new RegExp(String.raw`\b(?:\d{1,2}(?:er)?\s+${MONTH}\s+\d{3,5}|${WRITTEN_DATE})(?!\d)`, 'gi');
 const OTHER_AUTHORITY_BETWEEN = /\b(?:ECLI:)?EU:[CT]:\d|\b(?:COMP\/)?(?:AT|SA|M)\.(?:\d|\s\d{5})|\b(?:Directive|Regulation|Règlement|Decision|Décision)\b/i;
 
 const COURT_NAMED = String.raw`(?:(?:the\s+)?(?:(?:vice[-\s]?)?president\s+of\s+)?(?:the\s+)?(?:\p{L}+\s+chamber\s+of\s+(?:the\s+)?)?(?:general\s+court|court(?:\s+of\s+(?:justice|first\s+instance))?|CJEU|ECJ|CFI)(?:\s+of\s+the\s+european\s+(?:union|communities))?`
@@ -1548,7 +1749,7 @@ const DECISION_LIST_REACH = 1500;
  * false warning sends a lawyer to correct a citation that is right, so where anything suggests
  * the date is another decision's, the footnote is read as giving none.
  */
-function courtDateBefore(text: string, index: number, floor: number, own: readonly string[]): { date: RegExpMatchArray; between: string } | undefined {
+function courtDateBefore(text: string, index: number, floor: number, own: readonly string[]): { date: string; between: string } | undefined {
   const from = Math.max(floor, index - DECISION_DATE_REACH);
   const date = [...text.slice(from, index).matchAll(DECISION_DATE)].at(-1);
   if (!date) return undefined;
@@ -1557,6 +1758,7 @@ function courtDateBefore(text: string, index: number, floor: number, own: readon
   if (!DATE_IS_A_DECISIONS.test(before) && !DATE_IS_A_LISTED_DECISIONS.test(before)) return undefined;
   const opinion = /\bopinions?\s+(?:of|dated)\s+$/i.exec(before);
   if (opinion && !isDatedOpinionAt(text, at - opinion[0].length)) return undefined;
+  if (isANationalCourts(text, at + date[0].length)) return undefined;
   // "(hereinafter ‘the Akzo judgment’)" is the decision's own name, not a second decision.
   const between = text.slice(at + date[0].length, index).replace(DEFINITION_CLAUSES, ' ').replace(DEFINED_TERMS, ' ').replace(QUOTED_NAMES, ' ');
   if (OTHER_AUTHORITY_BETWEEN.test(between) || ANOTHER_DECISION_BETWEEN.test(between)) return undefined;
@@ -1566,7 +1768,7 @@ function courtDateBefore(text: string, index: number, floor: number, own: readon
   // C-680/20, para 37, EU:C:2023:33"), nor straight after the date, where no name is being cited.
   const pinpoint = between.slice(0, ownNumberIn(between, own)).search(PINPOINT_BETWEEN);
   if (pinpoint >= 0 && /\p{L}/u.test(between.slice(0, pinpoint))) return undefined;
-  return { date, between };
+  return { date: date[0], between };
 }
 
 /**
@@ -1576,10 +1778,10 @@ function courtDateBefore(text: string, index: number, floor: number, own: readon
  * decision's, is never taken for this one's. The year is compared as written, so "20224" is
  * reported too.
  */
-function draftingProblems(date: RegExpMatchArray | undefined, ecli: string, caseNumber: string | undefined): DraftingProblem[] {
+function draftingProblems(date: string | undefined, ecli: string, caseNumber: string | undefined): DraftingProblem[] {
   const problems: DraftingProblem[] = [];
   const [, court, year] = /^ECLI:EU:([A-Z]):(\d{4}):/.exec(ecli) ?? [];
-  if (date && year && date[2] !== year) problems.push({ kind: 'date', written: date[0], ecli });
+  if (date && year && /\d+$/.exec(date)?.[0] !== year) problems.push({ kind: 'date', written: date, ecli });
   if (caseNumber && court && (court === 'C' || court === 'T') && caseNumber[0] !== court) {
     problems.push({ kind: 'court', written: caseNumber, ecli });
   }
@@ -1600,15 +1802,60 @@ function statedDateDirectlyBefore(text: string, index: number, floor: number): s
   return adjacent ? isoDate(found.date) : undefined;
 }
 
-function isoDate(date: RegExpMatchArray | undefined): string | undefined {
-  if (!date || date[2].length !== 4) return undefined;
-  const month = DECISION_MONTHS[date[0].split(/\s+/)[1].toLowerCase()];
-  const day = Number(date[1]);
-  if (!month || day < 1 || day > 31) return undefined;
-  return `${date[2]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+const optionalStatedDate = (date: string | undefined) => (date ? { statedDate: date } : {});
+
+/**
+ * The case number, or the group of them, written straight after an ECLI that has none before it,
+ * where nothing but a pinpoint, a bracket or the end follows: a name there would be another
+ * citation's ("EU:C:2000:132, Case C-62/86, AKZO v Commission"). Its court is the ECLI's, and its
+ * year no later than the ECLI's.
+ */
+const NUMBERS_AFTER_ECLI = new RegExp(
+  String.raw`^[\s,(]*(?:in\s+)?(?:(?:joined\s+)?cases?\s+|affaires?(?:\s+jointes?)?\s+)?(${CASE_NUMBER_INLINE})(?:\s*(?:,|and|et|&|to|à|-|–)\s*(?:${CASE_NUMBER_INLINE}|\d{1,4}\/\d{2}(?!\d)(?:\s*(?:${CASE_SUFFIX})${CASE_SUFFIX_ENDS})?))*`
+  + String.raw`(?=\s*(?:$|[).;\]]|,?\s*(?:at\s+)?(?:${PINPOINT_KEYWORD}|\bparas?\b)))`,
+  'i',
+);
+
+function numbersAfterEcli(after: string, court: string, year: number): { caseNumber: string; length: number } | undefined {
+  const match = NUMBERS_AFTER_ECLI.exec(after);
+  const caseNumber = match ? normaliseCaseNumber(match[1]) : '';
+  if (!match || caseNumber[0] !== court.toUpperCase() || resolveTwoDigitYear(/\/(\d{2})/.exec(caseNumber)![1]) > year) return undefined;
+  return { caseNumber, length: match[0].length };
 }
 
-const optionalStatedDate = (date: string | undefined) => (date ? { statedDate: date } : {});
+/** "and the Opinion of", "et l'arrêt": another document of the Court's begins. */
+const ANOTHER_DOCUMENT = /\b(?:and|et)\s+(?:(?:in|dans|of|the|les|la|des|aux|du|de|my|his|her|their|mes|ses)\s+|l['’]\s*)*(?:opinions?|conclusions|orders?|ordonnances?|judgments?|arr[êe]ts?)\b/i;
+/** A sentence that opens with the pinpoint of the citation before it: ". See, in particular, paragraphs 138 and 139", ". At paragraph 23 of this order". */
+const OPENS_WITH_PINPOINT = new RegExp(
+  String.raw`^["”’')\]\s]*(?:(?:see|voir|cf\.?)(?:\s+also)?[\s,]*)?(?:(?:in\s+particular|especially|notably|en\s+particulier|notamment)[\s,]*)?(?:(?:at|in|[àa]|aux?)\s+)?(?:(?:the|les?)\s+)?(?:${PINPOINT_KEYWORD}|\bparas?\b)\s*\d`,
+  'i',
+);
+
+const STOP_BEFORE_THE_PARTIES = /^\.\s+(?=\p{Lu}[^,;()[\]]{0,90}?\s+v\.?\s+\p{Lu})/u;
+
+/**
+ * Where the text that can hold a court citation's own pinpoint ends: at the end of its sentence, and
+ * where another document of a court is named.
+ *
+ * "Case T-457/08. Summary of the Application, p. 2, paragraph 98" gave the case the pleading's
+ * paragraph 98 (the Commission's Intel decision, three times), and "Intel v Commission, C-413/14 P,
+ * EU:C:2017:632, and the Opinion of Advocate General Kokott in Google Shopping, point 73" the
+ * judgment that Opinion's point 73.
+ */
+function ownTextEnd(text: string, from: number, limit: number, documentType: CuriaDocumentType): number {
+  const after = text.slice(from, Math.min(limit, from + PINPOINT_SCAN_WINDOW));
+  const stops = [after.search(ANOTHER_DOCUMENT)];
+  // "Case C-219/95 P. Ferriere Nord v Commission [1997] ECR I-4411, paragraph 20": a full stop typed
+  // for the comma before the case's own name (the Commission's Austrian banks decision).
+  const named = STOP_BEFORE_THE_PARTIES.exec(after)?.[0].length ?? 0;
+  const sentence = sentenceEndIn(after.slice(named));
+  if (sentence >= 0 && !OPENS_WITH_PINPOINT.test(after.slice(named + sentence + 1))) stops.push(named + sentence + 1);
+  const other = documentSignals(text, from, from + after.length).find((signal) => signal.type !== documentType);
+  // "contrary to point 73 of the Opinion of Advocate General Wahl": the point is the Opinion's too.
+  if (other) stops.push(PASSAGE_OF.exec(text.slice(from, other.at))?.index ?? other.at - from);
+  const reached = stops.filter((stop) => stop >= 0);
+  return reached.length ? from + Math.min(...reached) : limit;
+}
 
 export function detectCitations(text: string): CitationMatch[] {
   const matches: CitationMatch[] = [];
@@ -1626,7 +1873,7 @@ export function detectCitations(text: string): CitationMatch[] {
   // opened Alpha at Beta's paragraph 7, and "Regulation (EU) 2016/679 and Directive
   // 2002/58/EC, Article 15" the GDPR at the directive's Article 15. A Commission case already
   // stopped there (`commissionCaseTail`); this is the same rule for the rest.
-  const pinpointFor = (start: number, end: number, caseNumber?: string) => {
+  const pinpointFor = (start: number, end: number, caseNumber?: string, ownEnd = Number.POSITIVE_INFINITY) => {
     const segment = segmentAt(segments, start);
     // The rest of a joined group is the same judgment, not the next authority: "Joined Cases
     // C-87/90 to C-89/90 Verholen, paragraph 13" is C-87/90's paragraph 13, and so is "Joined
@@ -1645,7 +1892,7 @@ export function detectCitations(text: string): CitationMatch[] {
     // Darmon" is Darmon's point 19, and Mayras' opinion was given it. Past the closing bracket
     // only a pinpoint that follows it directly is read — "Intel (C‑413/14 P,
     // EU:C:2017:632), paragraph 138".
-    let limit = next >= 0 ? from + next : segment.end;
+    let limit = Math.min(next >= 0 ? from + next : segment.end, ownEnd);
     const closing = closingBracketAfter(text, segment.start, start, limit);
     if (closing >= 0 && !ADJACENT_PINPOINT.test(text.slice(closing + 1, limit))) limit = closing;
     const parsed = parsePinpointBefore(text, start, segment.start) ?? parsePinpoint(text, end, limit);
@@ -1655,8 +1902,8 @@ export function detectCitations(text: string): CitationMatch[] {
   // reaches is the Treaty's or an act's, named further along the sentence. "ROGON (C-428/23,
   // 9 July 2026) confirms that the … exception to Article 101(1) TFEU can apply" gave the
   // judgment the pinpoint "Article 101(1)", and the pane sent the reader looking for it there.
-  const courtPinpointFor = (start: number, end: number, caseNumber?: string) => {
-    const found = pinpointFor(start, end, caseNumber);
+  const courtPinpointFor = (start: number, end: number, caseNumber: string | undefined, documentType: CuriaDocumentType) => {
+    const found = pinpointFor(start, end, caseNumber, ownTextEnd(text, end, segmentAt(segments, start).end, documentType));
     return found.locator?.kind === 'article' ? {} : found;
   };
   const actPinpointFor = (start: number, end: number) => {
@@ -1667,13 +1914,15 @@ export function detectCitations(text: string): CitationMatch[] {
     return pinpointFor(start, end);
   };
 
-  // Case numbers already accounted for by an ECLI citation's own "before text" scan
-  // (below) — including every number in a joined-cases group, not just the one stored
-  // as that citation's `caseNumber` — so the standalone case-number loop further down
-  // doesn't re-report them as a second, independent citation.
+  // Case numbers already accounted for by a citation — every number in a joined-cases group, not
+  // just the one stored as that citation's `caseNumber` — so the standalone case-number loops
+  // further down don't re-report them as a second, independent citation. `partOfACitation` is
+  // where in the text such a number stands for the citation itself; the same number written again
+  // anywhere else may be one of its own: see `addAgain`.
   // Safe to share across `matchAll` calls: `matchAll` iterates a clone, so it never
   // advances this object's lastIndex.
   const representedCaseNumbers = new Set<string>();
+  const partOfACitation = new Set<number>();
   const caseNumberPattern = new RegExp(CASE_NUMBER_SOURCE, 'gi');
 
   // "Joined Cases C-293/12 and C-594/12" is one judgment cited under several numbers, not
@@ -1688,8 +1937,11 @@ export function detectCitations(text: string): CitationMatch[] {
   // group's lead as another name the same document may answer to.
   const joinedSiblings = new Map<string, string[]>();
   for (const group of text.matchAll(JOINED_GROUP)) {
-    const numbers = [...group[1].matchAll(caseNumberPattern)].map((number) => normaliseCaseNumber(number[0]));
+    const listed = [...group[1].matchAll(caseNumberPattern)];
+    const numbers = listed.map((number) => normaliseCaseNumber(number[0]));
     if (numbers.length < 2) continue;
+    const listStart = (group.index ?? 0) + group[0].length - group[1].length;
+    for (const number of listed.slice(1)) partOfACitation.add(listStart + (number.index ?? 0));
     for (const caseNumber of numbers.slice(1)) representedCaseNumbers.add(caseNumber);
     // Every member is recorded against every member, so the fallback works whichever one the
     // drafter stated first: a footnote writing the group in reverse still reaches the
@@ -1732,10 +1984,12 @@ export function detectCitations(text: string): CitationMatch[] {
   for (const match of text.matchAll(/\b(?:ECLI:)?EU:([CT]):(\d{4}):(\d+)\b/gi)) {
     const index = match.index ?? 0;
     const segment = segmentAt(segments, index);
-    const before = text.slice(Math.max(segment.start, index - 500, previousEcliEnd), index);
+    const beforeStart = Math.max(segment.start, index - 500, previousEcliEnd);
+    const before = text.slice(beforeStart, index);
     previousEcliEnd = index + match[0].length;
     const groupStart = Math.max(before.toLowerCase().lastIndexOf('affaires'), before.toLowerCase().lastIndexOf('joined cases'));
     const scanned = before.slice(groupStart >= 0 ? groupStart : 0);
+    const scannedStart = beforeStart + Math.max(0, groupStart);
     const caseMatches: NumberAt[] = [...scanned.matchAll(caseNumberPattern)]
       .map((caseMatch) => ({ index: caseMatch.index ?? 0, length: caseMatch[0].length, caseNumber: normaliseCaseNumber(caseMatch[0]) }));
     if (match[1].toUpperCase() === 'C') {
@@ -1766,7 +2020,15 @@ export function detectCitations(text: string): CitationMatch[] {
       if (!separator.test(gap)) break;
       lead -= 1;
     }
-    const caseNumber = caseMatches[lead]?.caseNumber;
+    // Or its number is written after it: "Compagnie maritime belge transports and Others v Commission,
+    // EU:C:2000:132, Joined Cases C-395/96 P and 396/96 P, paragraph 45" (Baker McKenzie, on the
+    // 2024 draft guidelines, eight times). Read as two citations, the one with the ECLI had no
+    // paragraph and the one with the paragraph no ECLI.
+    const following = caseMatches.length ? undefined : numbersAfterEcli(text.slice(index + match[0].length, segment.end), match[1], Number(match[2]));
+    const caseNumber = caseMatches[lead]?.caseNumber ?? following?.caseNumber;
+    const citationEnd = index + match[0].length + (following?.length ?? 0);
+    if (following) for (const number of text.slice(index, citationEnd).matchAll(caseNumberPattern)) partOfACitation.add(index + (number.index ?? 0));
+    if (following) representedCaseNumbers.add(following.caseNumber);
     // Only the numbers this ECLI is the citation of are spoken for: its own group, and the
     // same number written again earlier in the look-behind. A number before the group, with
     // an authority's name or a pinpoint between, is a citation of its own — "Panellionios,
@@ -1779,6 +2041,7 @@ export function detectCitations(text: string): CitationMatch[] {
     // and Others, ECLI:EU:C:2024:763" is one judgment (SWD(2026) 125, footnote 354).
     const siblings = new Set(caseNumber ? [caseNumber, ...(joinedSiblings.get(caseNumber) ?? [])] : []);
     caseMatches.forEach((caseMatch, position) => {
+      if (groupStart >= 0 || position >= lead) partOfACitation.add(scannedStart + caseMatch.index);
       if (groupStart >= 0 || position >= lead || siblings.has(caseMatch.caseNumber)) representedCaseNumbers.add(caseMatch.caseNumber);
     });
     const named = [...siblings, ...caseMatches.slice(lead).map((member) => member.caseNumber)];
@@ -1791,11 +2054,36 @@ export function detectCitations(text: string): CitationMatch[] {
       label: labelForDocumentType(documentType, 'CJEU judgment'), value: match[0].toUpperCase(), index, source: 'curia', ecli,
       caseNumber, caseName: caseNameBefore(text, index, segment.start), documentType, documentTypeStated: stated || undefined,
       ...optionalStatedDate(isoDate(dated)),
-      celex: caseNumber ? celexForCase(caseNumber, { documentType, court: courtFromEcli(ecli) }) : undefined,
+      celex: caseNumber ? celexForStated(caseNumber, { documentType, stated, court: courtFromEcli(ecli) }) : undefined,
       alternativeCelexes: alternativesFor(caseNumber, { documentType, court: courtFromEcli(ecli) }), joinedCaseNumbers: siblingsOf(caseNumber),
-      ...courtPinpointFor(index, index + match[0].length, caseNumber),
+      ...courtPinpointFor(index, citationEnd, caseNumber, documentType),
     });
   }
+
+  /*
+   * A number already cited, written again: a citation of its own where it says so, and otherwise
+   * the case being talked about.
+   *
+   * "Judgment of 12 June 2014, Intel v Commission, T-286/09, EU:T:2014:547, paragraph 100; judgment
+   * of 26 January 2022, Intel v Commission, T-286/09, paragraph 5" lost its second citation, and
+   * "… C-413/14 P, EU:C:2017:632, and Opinion of Advocate General Wahl in Case C-413/14 P, point 75"
+   * the Opinion, whose point 75 the judgment was opened at. It says so by naming another kind of
+   * document, a date of another year, or a passage of its own. Never inside a name: "(“Case T-814/17
+   * - Lithuanian Railways”)" is what the footnote goes on to call the case.
+   */
+  const insideAName = (index: number) => [DEFINED_TERMS, DEFINITION_CLAUSES, QUOTED_NAMES]
+    .some((names) => [...text.matchAll(names)].some((name) => index >= (name.index ?? 0) && index < (name.index ?? 0) + name[0].length));
+  const addAgain = (again: Omit<CitationMatch, 'index' | 'status'> & { index: number }, stated: boolean) => {
+    if (partOfACitation.has(again.index) || insideAName(again.index)) return;
+    const cited = matches.filter((citation) => citation.source === 'curia'
+      && citation.caseNumber !== undefined && [citation.caseNumber, ...(citation.joinedCaseNumbers ?? [])].some((number) => caseIdentity(number) === caseIdentity(again.caseNumber!)));
+    const same = cited.filter((citation) => citation.documentType === again.documentType
+      && inTheYearOf(citation.ecli, again.statedDate) && (!citation.statedDate || !again.statedDate || citation.statedDate.slice(0, 4) === again.statedDate.slice(0, 4)));
+    const passage = JSON.stringify(again.locator);
+    if (same.length ? !again.locator || same.some((citation) => JSON.stringify(citation.locator) === passage) : !stated && !again.locator && !again.statedDate) return;
+    const [first] = same;
+    add({ ...again, ...(first?.ecli ? { ecli: first.ecli } : {}), ...(first && !again.caseName && first.caseName ? { caseName: first.caseName } : {}) });
+  };
 
   // Pre-1989 case numbers carry no court prefix at all: Van Gend en Loos is "Case 26/62",
   // Costa "Case 6/64". They are cited constantly, and were previously invisible — which
@@ -1815,17 +2103,18 @@ export function detectCitations(text: string): CitationMatch[] {
     const segment = segmentAt(segments, index);
     if (resolveTwoDigitYear(match[2]) >= GENERAL_COURT_CREATED) continue;
     const caseNumber = `C-${match[1]}/${match[2]}`;
-    if (representedCaseNumbers.has(caseNumber)) continue;
-    representedCaseNumbers.add(caseNumber);
     const named = [caseNumber, ...(siblingsOf(caseNumber) ?? [])];
     const { documentType, stated } = documentTypeNear(text, index, match[0].length, named);
-    add({
+    const citation = {
       label: labelForDocumentType(documentType, 'CJEU case number'), value: caseNumber, index, source: 'curia', caseNumber,
       caseName: caseNameBefore(text, index, segment.start) ?? caseNameAfter(text, index + match[0].length, segment.end),
       documentType, documentTypeStated: stated || undefined,
-      ...optionalStatedDate(statedDateBefore(text, index, segment.start, named)), celex: celexForCase(caseNumber, { documentType }),
-      alternativeCelexes: alternativesFor(caseNumber, { documentType }), joinedCaseNumbers: siblingsOf(caseNumber), ...courtPinpointFor(index, index + match[0].length, caseNumber),
-    });
+      ...optionalStatedDate(statedDateBefore(text, index, segment.start, named)), celex: celexForStated(caseNumber, { documentType, stated }),
+      alternativeCelexes: alternativesFor(caseNumber, { documentType }), joinedCaseNumbers: siblingsOf(caseNumber), ...courtPinpointFor(index, index + match[0].length, caseNumber, documentType),
+    } as const;
+    if (representedCaseNumbers.has(caseNumber)) { addAgain(citation, stated); continue; }
+    representedCaseNumbers.add(caseNumber);
+    add(citation);
   }
 
   // A case number is only skipped here when it was actually captured above as part of
@@ -1837,16 +2126,17 @@ export function detectCitations(text: string): CitationMatch[] {
     const index = match.index ?? 0;
     const segment = segmentAt(segments, index);
     const caseNumber = normaliseCaseNumber(match[0]);
-    if (representedCaseNumbers.has(caseNumber)) continue;
     const named = [caseNumber, ...(siblingsOf(caseNumber) ?? [])];
     const { documentType, stated } = documentTypeNear(text, index, match[0].length, named);
-    add({
+    const citation = {
       label: labelForDocumentType(documentType, 'CJEU case number'), value: caseNumber, index, source: 'curia', caseNumber,
       caseName: caseNameBefore(text, index, segment.start) ?? caseNameAfter(text, index + match[0].length, segment.end),
       documentType, documentTypeStated: stated || undefined,
-      ...optionalStatedDate(statedDateBefore(text, index, segment.start, named)), celex: celexForCase(caseNumber, { documentType }),
-      alternativeCelexes: alternativesFor(caseNumber, { documentType }), joinedCaseNumbers: siblingsOf(caseNumber), ...courtPinpointFor(index, index + match[0].length, caseNumber),
-    });
+      ...optionalStatedDate(statedDateBefore(text, index, segment.start, named)), celex: celexForStated(caseNumber, { documentType, stated }),
+      alternativeCelexes: alternativesFor(caseNumber, { documentType }), joinedCaseNumbers: siblingsOf(caseNumber), ...courtPinpointFor(index, index + match[0].length, caseNumber, documentType),
+    } as const;
+    if (representedCaseNumbers.has(caseNumber)) addAgain(citation, stated);
+    else add(citation);
   }
 
   for (const match of text.matchAll(new RegExp(String.raw`\b(${ACT_KEYWORDS})\s*(?:\((EU|EC|CE|EEC|EWG|UE|CEE)\)\s*)?(No\.?\s*)?(\d{1,4})\/(\d{1,4})(?:\/(EU|EC|CE|EEC|UE|CEE))?\b`, 'gi'))) {
@@ -2152,10 +2442,10 @@ function pinpointAfterDefinedTerm(text: string, end: number, limit: number): Par
   if (!term) return undefined;
   if (new RegExp(NEXT_AUTHORITY.source, 'i').test(window.slice(0, term.index))) return undefined;
   const after = end + (term.index ?? 0) + term[0].length;
-  const tail = text.slice(after, Math.min(limit, after + PINPOINT_SCAN_WINDOW));
-  const lead = /^[\s,;:]*/.exec(tail)?.[0].length ?? 0;
-  const match = PINPOINT_PATTERN.exec(tail.slice(lead));
-  return match && match.index === 0 ? fromPinpointMatch(match) : undefined;
+  const tail = pinpointWindow(text, after, limit).replace(/^[\s,;:]*/, '');
+  const match = PINPOINT_PATTERN.exec(tail);
+  // "(the “GDPR”), Article 6(1)e": see `endsOnLetteredNumber`.
+  return match && match.index === 0 && !endsOnLetteredNumber(tail, match) ? fromPinpointMatch(match) : undefined;
 }
 
 /**
@@ -2267,6 +2557,26 @@ function provisionBeforeTerm(text: string, index: number, floor: number): Parsed
  */
 const UNDETECTED_INSTRUMENT_TERM = /\b(?:Notice|Guidelines?|Guidance|Communication|Best Practices|Working (?:Document|Paper))\b/i;
 
+/** The kind of act a defined term says it names: its last word in English, its first in French. */
+const TERM_KIND_LAST = /(?:^|\s)(decision|regulation|directive|recommendation)s?$/i;
+const TERM_KIND_FIRST = /^(?:l['’]\s*|(?:the|la|le|les)\s+)?(d[ée]cision|r[èe]glement|directive|recomm[ae]ndation|regulation)s?(?!\p{L})/iu;
+
+/**
+ * Whether a defined term names an act of another kind than the one cited before it.
+ *
+ * "… initiate the procedure laid down in Article 108(2) TFEU in respect of the Award (the ‘Opening
+ * Decision’)": the Treaty article is the nearest citation to the term, and no decision. Bound to it,
+ * "Opening Decision, recital (88)" opened Article 108 in eleven footnotes of the Commission's Antin
+ * decision. What the term does name is a document of the file, which Ibid cannot open. A court's
+ * decision and a Commission case are left alone: both are called "decision", and rightly.
+ */
+function namesAnotherKindOfAct(term: string, citation: Pick<CitationMatch, 'source' | 'celex'>): boolean {
+  if (citation.source !== 'eur-lex' || !citation.celex) return false;
+  const kind = (TERM_KIND_LAST.exec(term.trim()) ?? TERM_KIND_FIRST.exec(term.trim()))?.[1];
+  // `32015R1589`: an act of the Union, its year, and the letter of its kind.
+  return kind !== undefined && !citation.celex.startsWith(`3${citation.celex.slice(1, 5)}${actSector(kind)}`);
+}
+
 /** The name of an instrument, where one opens the reference a citation sits inside. */
 const INSTRUMENT_NOUN = /\b(?:Notice|Guidelines?|Guidance|Communication|Best Practices|Working (?:Document|Paper)|Regulations?|Règlements?|Directives?|Decisions?|Décisions?|Recommendations?|Recommandations?|Judge?ments?)\b/i;
 
@@ -2346,7 +2656,7 @@ function termsDefinedInProse(paragraphs: readonly string[]): Array<{ key: string
       if (hardMatches.some((other) => other.index >= windowStart && other.index < start)) continue;
       if (new RegExp(SENTENCE_BREAK.source).test(after.slice(0, parenthetical.index ?? 0))) continue;
       if (!INSTRUMENT_SHORT_FORM.test(term)) continue;
-      if (UNDETECTED_INSTRUMENT_TERM.test(term)) continue;
+      if (UNDETECTED_INSTRUMENT_TERM.test(term) || namesAnotherKindOfAct(term, citation)) continue;
       if (citedWithinAnotherInstrument(text, citation, segment.start)) continue;
       found.push({ key: term.toLowerCase(), citation: registered });
     }
@@ -2418,22 +2728,27 @@ function sameAuthority(a: RegisteredCitation, b: RegisteredCitation): boolean {
   if (a.ecli && b.ecli) return a.ecli === b.ecli;
   if (a.celex && b.celex) return a.celex === b.celex;
   if (a.caseNumber && b.caseNumber) return caseIdentity(a.caseNumber) === caseIdentity(b.caseNumber);
+  // The name is the case's, and says nothing of which of its documents: not enough for an order on
+  // costs or on interim measures, which has the name of the judgment.
+  if ([a, b].some(({ caseNumber }) => caseNumber && proceedingOf(caseNumber))) return false;
   return Boolean(a.caseName && b.caseName && a.caseName.toLowerCase() === b.caseName.toLowerCase());
 }
 
 /**
- * A case number with the suffix that says what kind of proceeding it was left off.
+ * A case number without the letters that only say how the case came to the Court.
  *
- * `C-97/08 P` is the appeal, `T-139/24 R` the interim measures, `C-639/23 P(R)` both. The
- * court, the number and the year say which case; the suffix says what was done in it, and a
- * drafter routinely writes it in one footnote and leaves it off in the next. Only reached
- * where neither citation carries an ECLI or a CELEX, so a genuine order and judgment in one
- * case are still told apart above — by their document type, and by the CELEX they derive.
+ * `C-97/08 P` is the appeal, and a drafter routinely writes the `P` in one footnote and leaves it
+ * off in the next. `T-286/09 DEP` is another document than `T-286/09`: with its letters left off as
+ * well, the order on costs was given the judgment's ECLI by an earlier footnote, and opened it.
+ * Only reached where neither citation carries an ECLI or a CELEX, so a genuine order and judgment in
+ * one case are told apart above — by their document type, and by the CELEX they derive.
  */
 function caseIdentity(value: string): string {
   const upper = value.toUpperCase().replace(/[\u2010-\u2015]/g, '-');
   const match = /^([CTF])-?(\d{1,4})\/(\d{2,4})/.exec(upper);
-  return match ? `${match[1]}-${Number(match[2])}/${match[3]}` : upper;
+  if (!match) return upper;
+  const proceeding = proceedingOf(value);
+  return `${match[1]}-${Number(match[2])}/${match[3]}${proceeding ? ` ${proceeding}` : ''}`;
 }
 
 /**
@@ -2468,9 +2783,13 @@ function mergeCitations(a: RegisteredCitation, b: RegisteredCitation): Registere
   // alternatives to. `Ibid.` carried the CELEX alone, and where EUR-Lex files the judgment under
   // another of its numbers it gave a link where the footnote above had opened the paragraph.
   const [kept, other] = a.celex || !b.celex ? [a, b] : [b, a];
+  // One case can hold two judgments under one number, given years apart: "Judgment of 12 June 2014,
+  // Intel v Commission, T-286/09", after a footnote with the ECLI of the one given on 26 January
+  // 2022, was handed that ECLI, and opened the other judgment by it.
+  const ecli = a.ecli ?? (inTheYearOf(b.ecli, a.statedDate) ? b.ecli : undefined);
   return {
     label: a.label, source: a.source,
-    ecli: a.ecli ?? b.ecli, celex: kept.celex,
+    ecli, celex: kept.celex,
     ...optionalAlternatives(kept.alternativeCelexes ?? (kept.celex === other.celex ? other.alternativeCelexes : undefined)),
     caseNumber: a.caseNumber ?? b.caseNumber, caseName: a.caseName ?? b.caseName,
     documentType: a.documentType ?? b.documentType,
@@ -2478,6 +2797,9 @@ function mergeCitations(a: RegisteredCitation, b: RegisteredCitation): Registere
     ...optionalStatedDate(a.statedDate ?? b.statedDate),
   };
 }
+
+/** Whether an ECLI is of the year a date gives, where there is both. */
+const inTheYearOf = (ecli: string | undefined, date: string | undefined) => !ecli || !date || /^ECLI:EU:[A-Z]:(\d{4}):/.exec(ecli)?.[1] === date.slice(0, 4);
 
 const optionalAlternatives = (celexes: string[] | undefined) => (celexes?.length ? { alternativeCelexes: celexes } : {});
 
@@ -2494,7 +2816,7 @@ function toCandidate(citation: RegisteredCitation): CitationCandidate {
   return {
     label: citation.label, source: citation.source, caseName: citation.caseName,
     caseNumber: citation.caseNumber, celex: citation.celex, ...optionalAlternatives(citation.alternativeCelexes),
-    ecli: citation.ecli, documentType: citation.documentType,
+    ecli: citation.ecli, documentType: citation.documentType, ...optionalStatedDate(citation.statedDate),
   };
 }
 
@@ -2502,7 +2824,8 @@ function toCandidate(citation: RegisteredCitation): CitationCandidate {
 function lastDateGiven(citation: RegisteredCitation, registry: readonly RegistryEntry[]): string | undefined {
   let last: RegistryEntry | undefined;
   for (const entry of registry) {
-    if (entry.citation.statedDate && (!last || entry.order > last.order) && sameAuthority(entry.citation, citation)) last = entry;
+    if (entry.citation.statedDate && (!last || entry.order > last.order) && sameAuthority(entry.citation, citation)
+      && inTheYearOf(citation.ecli, entry.citation.statedDate)) last = entry;
   }
   return last?.citation.statedDate;
 }
@@ -2933,9 +3256,10 @@ export function detectCitationsAcrossFootnotes(footnoteTexts: readonly string[],
         // nearest one is refused below — and then the next one back would inherit a term that
         // was never about it either.
         const nearer = hardMatches.some((other) => other.index >= windowStart && other.index < start);
-        if (!nearer && !UNDETECTED_INSTRUMENT_TERM.test(worded ? definedTermOf(parenthetical) : parenthetical[1])
+        const term = worded ? definedTermOf(parenthetical) : parenthetical[1];
+        if (!nearer && !UNDETECTED_INSTRUMENT_TERM.test(term) && !namesAnotherKindOfAct(term, citation)
             && !citedWithinAnotherInstrument(text, citation, segment.start)) {
-          const key = worded ? definedKey(definedTermOf(parenthetical)) : parenthetical[1].trim().toLowerCase();
+          const key = worded ? definedKey(term) : term.trim().toLowerCase();
           newEntries.push({ key, method: 'explicit_alias', order: order++, citation: registered });
           // "arrêt TeliaSonera" is then cited as "TeliaSonera, point 76", and "the judgment in
           // MOTOE" as "MOTOE": the name the term was built on answers to it too, as the drafter's
@@ -2974,7 +3298,15 @@ export function detectCitationsAcrossFootnotes(footnoteTexts: readonly string[],
       // judgment fetchable. Folding it in also keeps the registry proportional to the
       // authorities in the document rather than to how often they are cited, which is what
       // made resolution superlinear: every later footnote scans the text once per key.
-      existing.citation = { ...mergeCitations(existing.citation, entry.citation), ...optionalStatedDate(entry.citation.statedDate ?? existing.citation.statedDate) };
+      // The date and the ECLI are the latest written, and an earlier one is kept beside a later
+      // other only where they are of one year: elsewhere it is another decision's of the case.
+      const { ecli, statedDate } = entry.citation;
+      const earlier = existing.citation;
+      existing.citation = {
+        ...mergeCitations(earlier, entry.citation),
+        ecli: ecli ?? (inTheYearOf(earlier.ecli, statedDate) ? earlier.ecli : undefined),
+        statedDate: statedDate ?? (inTheYearOf(ecli, earlier.statedDate) ? earlier.statedDate : undefined),
+      };
       existing.order = Math.max(existing.order, entry.order);
     }
 
@@ -3003,12 +3335,15 @@ export function detectCitationsAcrossFootnotes(footnoteTexts: readonly string[],
  * This is the one thing document context can settle that extraction cannot, so it is the
  * only place a document type is adopted from anywhere other than the text at hand — and it
  * still comes from the document's own words, never from the ECLI's shape.
+ *
+ * By the ECLI alone. A case number is the case's, and the judgment is what a footnote giving
+ * nothing else means: with the number taken as well, one footnote naming Mazák's Opinion in Tomra
+ * had the pane say "The footnote calls this an Advocate General's Opinion" over the judgment, for
+ * footnotes that call it nothing of the kind — all seven citations it reached in the 95 documents.
  */
 function inheritStatedDocumentType(citation: CitationMatch, registry: RegistryEntry[]): CitationMatch {
-  if (citation.source !== 'curia' || citation.documentTypeStated) return citation;
-  const stated = registry.find((entry) => entry.citation.documentTypeStated
-    && ((entry.citation.ecli && entry.citation.ecli === citation.ecli)
-      || (entry.citation.caseNumber && entry.citation.caseNumber === citation.caseNumber)));
+  if (citation.source !== 'curia' || citation.documentTypeStated || !citation.ecli) return citation;
+  const stated = registry.find((entry) => entry.citation.documentTypeStated && entry.citation.ecli === citation.ecli);
   const documentType = stated?.citation.documentType;
   if (!documentType || documentType === citation.documentType) return citation;
   return { ...citation, documentType, documentTypeStated: true, label: labelForDocumentType(documentType, citation.label) };
@@ -3041,6 +3376,95 @@ function borrowCaseNumberForRelatedDocument(citation: CitationMatch, registry: R
   return { ...citation, caseNumber, celex: celexForCase(caseNumber, { documentType: citation.documentType }) };
 }
 
+const ADVOCATE_GENERAL = String.raw`(?:the\s+)?(?:Mr|Mrs|Ms)?\.?\s*(?:[Aa]dvocate[\s-][Gg]eneral|AG)(?:\s+(?!(?:in|on|of|and|delivered|dated|[Oo]pinions?)\b)[\p{L}’'-]+){0,4}?`;
+const AVOCAT_GENERAL = String.raw`l['’]\s*avocate?\s+g[ée]n[ée]rale?(?:\s+MM?\.)?(?:\s+(?!(?:dans|sous|sur|du|et|pr[ée]sent[ée]es)(?!\p{L}))[\p{L}’'-]+){0,4}?`;
+const EU_COURT = String.raw`(?:the\s+)?(?:(?:[Vv]ice-?\s?)?[Pp]resident\s+of\s+(?:the\s+)?)?(?:[\p{L}]+\s+[Cc]hamber\s+of\s+the\s+)?(?:General\s+Court|Court(?:\s+of\s+(?:Justice|First\s+Instance))?|ECJ|CJEU|GC|CFI)`;
+const COUR_DE_L_UNION = String.raw`(?:(?:(?:vice-)?[Pp]r[ée]sidente?\s+)?(?:de\s+la|du)\s+)?(?:Cour(?:\s+de\s+justice)?|Tribunal(?:\s+de\s+premi[èe]re\s+instance)?)`;
+const ITS_DATE = String.raw`(?:[\s,]*(?:(?:delivered|given|dated|pr[ée]sent[ée]es)\s+)?(?:(?:of|on|du|le)\s+)?(?:\d{1,2}(?:er)?\s+\p{L}+\s+\d{4}|${WRITTEN_DATE}))?`;
+const GIVEN = String.raw`(?:\s+(?:given|made|delivered|issued|rendered|handed\s+down))?`;
+/** What joins the document to the case's name: "in", "in Case C-377/20,", a comma; "dans l'affaire". */
+const IN_THE_CASE = String.raw`(?:(?:[Jj]oined\s+)?[Cc]ases?\s+(?:${CASE_NUMBER_INLINE}(?:\s*(?:,|and|to|–|-)\s*)?)+[\s,–—-]*)?`;
+const IN = String.raw`\s+in(?:\s*,?\s*(?:inter\s+alia|in\s+particular|for\s+(?:example|instance))\s*,?)?\s+(?:the\s+)?${IN_THE_CASE}`;
+const JOINED_BY = String.raw`(?:${IN}|\s*,\s*${IN_THE_CASE})`;
+const DANS_L_AFFAIRE = String.raw`\s+(?:dans|sous|sur)\s+(?:l['’]\s*(?:affaire|arr[êe]t)\s+|les\s+affaires(?:\s+jointes)?\s+)`;
+const JOINT_PAR = String.raw`(?:${DANS_L_AFFAIRE}|\s+(?:dans|sous|sur)\s+|\s*,\s*)`;
+/** "Order of the President of the General Court of 5 May 2010 in", "judgment given in": what follows either word. */
+const OF_THE_COURT_IN = String.raw`(?:\s+of\s+${EU_COURT})?${GIVEN}${ITS_DATE}(?:\s+of\s+${EU_COURT})?(?:(?<=\d{4}|[Cc]ourt|Justice|Instance|ECJ|CJEU|GC|CFI)${JOINED_BY}|${IN})`;
+/**
+ * The words directly before a case's short name that say which of its documents is meant.
+ *
+ * "my opinion in L’Oréal and Others, points 54 et seq." is Jääskinen's Opinion, and where the
+ * document cites only the judgment it was the judgment that opened, at a paragraph 54 of its own —
+ * three times in his Opinion in Google Spain. Anchored on the name, and on nothing looser than
+ * these forms: "In my opinion L’Oréal and Others, paragraph 54, settles it" is the judgment.
+ */
+const INTRODUCED_AS: ReadonlyArray<readonly [CuriaDocumentType, RegExp]> = ([
+  ['opinion', String.raw`\b[Oo]pinions?\s+of\s+${ADVOCATE_GENERAL}${ITS_DATE}${JOINED_BY}`],
+  // "AG Rantos Opinion in SEN", without its apostrophe, is in a reply to the 2024 draft guidelines.
+  ['opinion', String.raw`(?:\b(?:[Mm]y|[Hh]is|[Hh]er|[Tt]heir)(?:\s+(?:own|earlier|previous|recent))?|\b${ADVOCATE_GENERAL}(?:['’]s?)?)\s+[Oo]pinions?${GIVEN}${ITS_DATE}${IN}`],
+  ['opinion', String.raw`(?:(?<!['’]s\s|\b(?:of|[Pp]ublic|[Ll]egal|[Ee]xpert|[Pp]ersonal|[Rr]easoned|[Dd]issenting|[Cc]oncurring|[Ss]eparate)\s)\bOpinions?|${BEFORE_A_DOCUMENT}(?<!\b(?:of|reasoned)\s|['’]s\s)opinions?)${GIVEN}${ITS_DATE}${IN}`],
+  ['opinion', String.raw`\bOpinions?\s+(?:of|dated)\s+(?:\d{1,2}\s+\p{L}+\s+\d{4}|${WRITTEN_DATE})${JOINED_BY}`],
+  ['opinion', String.raw`(?<!\p{L})[Cc]onclusions?\s+de\s+${AVOCAT_GENERAL}${ITS_DATE}${JOINT_PAR}`],
+  ['opinion', String.raw`(?<!\p{L})(?:(?:[Mm]es|[Ss]es|[Nn]os)\s+conclusions${ITS_DATE}${JOINT_PAR}|[Cc]onclusions${ITS_DATE}${DANS_L_AFFAIRE})`],
+  ['order', String.raw`${BEFORE_A_DOCUMENT}[Oo]rders?(?:\s+for\s+reference)?${OF_THE_COURT_IN}`],
+  ['order', String.raw`(?<!\p{L})[Oo]rdonnances?(?:\s+${COUR_DE_L_UNION})?${ITS_DATE}(?:${JOINT_PAR}|\s+)`],
+  ['judgment', String.raw`\b[Jj]udge?ments?${OF_THE_COURT_IN}`],
+  ['judgment', String.raw`(?<!\p{L})[Aa]rr[êe]ts?(?:\s+${COUR_DE_L_UNION})?${ITS_DATE}(?:${JOINT_PAR}|\s+)`],
+] as const).map(([type, source]) => [type, new RegExp(`${source}["“‘«]?\\s*$`, 'u')] as const);
+
+/**
+ * An Advocate General named before a case, and none of its documents: "as AG Wahl explained in Intel,
+ * point 54" is his Opinion, "the Court followed AG Wahl in Intel, paragraph 138" the judgment. The
+ * words do not say which, and the judgment opened for both. Now the two are offered. "Jacobs AG in
+ * Bronner" only as it stands: with more words between, AG is as likely a company's.
+ */
+const ADVOCATE_GENERAL_IN = new RegExp(
+  String.raw`(?:(?:\b[Aa]dvocates?[\s-][Gg]eneral|\b[Tt]he\s+AG|\bAG(?=\s+\p{Lu}))(?:['’]s)?(?:\s+(?!in\b)[\p{L}’'-]+){0,5}|(?<=\p{Lu}[\p{L}’'-]+\s)AG)\s*,?${IN}["“‘«]?\s*$`
+  + String.raw`|(?<!\p{L})avocate?\s+g[ée]n[ée]rale?(?:\s+(?!(?:dans|sous|sur)(?!\p{L}))[\p{L}’'.-]+){0,6}\s*,?(?:${DANS_L_AFFAIRE}|\s+(?:dans|sous|sur)\s+)["“‘«]?\s*$`,
+  'u',
+);
+
+/** What the words directly before a name say it stands for: a kind of document, or an Advocate General's Opinion or the judgment. */
+function introducedAs(text: string, index: number, floor: number): { kind?: CuriaDocumentType; opinionOrJudgment?: boolean } {
+  const head = text.slice(Math.max(floor, index - 200), index);
+  const kind = INTRODUCED_AS.find(([, words]) => words.test(head))?.[0];
+  return kind ? { kind } : { opinionOrJudgment: ADVOCATE_GENERAL_IN.test(head) };
+}
+
+/** The Opinion in each case that has one, and beside it what the document cites the case by. */
+function opinionOrJudgment(cited: readonly RegisteredCitation[], registry: readonly RegistryEntry[]): RegisteredCitation[] {
+  const both: RegisteredCitation[] = [];
+  for (const citation of cited) {
+    const opinion = documentInTheSameCase(citation, 'opinion', registry);
+    for (const each of opinion ? [opinion, citation] : []) if (!both.some((other) => sameAuthority(other, each))) both.push(each);
+  }
+  return both;
+}
+
+/**
+ * The document of `kind` in the case `citation` is a document of, or nothing where that cannot be
+ * told: one the document cites, and otherwise the Opinion or the judgment, of which a case has one,
+ * by its number. Never an order, which it can have several of.
+ */
+function documentInTheSameCase(citation: RegisteredCitation, kind: CuriaDocumentType, registry: readonly RegistryEntry[]): RegisteredCitation | undefined {
+  if (citation.documentType === kind) return citation;
+  const { caseNumber } = citation;
+  if (!caseNumber) return undefined;
+  const cited = registry.filter((entry) => entry.citation.documentType === kind && entry.citation.caseNumber !== undefined
+    && caseIdentity(entry.citation.caseNumber) === caseIdentity(caseNumber)).at(-1);
+  if (cited) return cited.citation;
+  const celex = kind === 'order' ? undefined : celexForCase(caseNumber, { documentType: kind });
+  if (!celex) return undefined;
+  // `62012CJ0594` and `62012CC0594`: a joined case's Opinion is filed as its judgment is, under one
+  // of the same numbers.
+  const sector = celex.slice(5, 7);
+  return {
+    label: labelForDocumentType(kind, 'CJEU judgment'), source: 'curia', celex, caseNumber, caseName: citation.caseName,
+    ...optionalAlternatives(citation.alternativeCelexes?.map((other) => `${other.slice(0, 5)}${sector}${other.slice(7)}`)),
+    documentType: kind, documentTypeStated: true,
+  };
+}
+
 /** What kind of passage a pinpoint names, read from its keyword. */
 function pinpointKind(text: string, from: number, limit: number): 'recital' | 'article' | undefined {
   const word = /^[\s,;:]*(?:at\s+)?(recitals?|consid[ée]rants?|articles?|art\.)(?![\p{L}])/iu.exec(text.slice(from, limit))?.[1];
@@ -3071,6 +3495,20 @@ function resolveShortForms(
     const after = citation.index + citation.value.length;
     const start = text.indexOf(citation.caseName, after);
     return start !== -1 && start - after <= COMMISSION_NAME_WINDOW ? [{ start: citation.index, end: start + citation.caseName.length }] : [];
+  });
+  // And a court citation's own name belongs to it: in "Opinion of Advocate General Rantos, Case
+  // C‑377/20 Servizio Elettrico Nationale, paragraphs 70 and 71" the name was read a second time as
+  // the judgment cited two footnotes earlier, and opened that at the Opinion's points. Only for
+  // another document of the same case or of the other court, which an appeal shares its name with:
+  // "Case 86/76 Hoffmann-La Roche, paragraph 71" has the wrong number, and its name is what is right.
+  const isItsOwnName = (index: number, length: number, authority: RegisteredCitation) => hardMatches.some((citation) => {
+    if (citation.source !== 'curia' || !citation.caseName || authority.source !== 'curia') return false;
+    const end = citation.index + citation.value.length;
+    const named = [text.lastIndexOf(citation.caseName, citation.index), text.indexOf(citation.caseName, end)]
+      .some((at) => at >= 0 && at > citation.index - 240 && at < end + 160 && index >= at && index + length <= at + citation.caseName!.length);
+    if (!named) return false;
+    const other = toRegistered(citation);
+    return courtOf(other) !== courtOf(authority) || !other.caseNumber || !authority.caseNumber || caseDigits([other.caseNumber]).has([...caseDigits([authority.caseNumber])][0]);
   });
   const isSpokenFor = (index: number, length: number) =>
     hardMatches.some((citation) => index < citation.index + citation.value.length && citation.index < index + length)
@@ -3139,12 +3577,48 @@ function resolveShortForms(
       continue;
     }
 
+    // "my opinion in L’Oréal and Others, point 54": the name is the judgment's in this document,
+    // and the words before it say another document of the case is meant. See `INTRODUCED_AS`.
+    const introduced = onlyCourtDocuments(authorities.map((authority) => authority.citation)) ? introducedAs(text, span.index, segment.start) : {};
+    const kindNamed = introduced.kind;
+    const asCited = new Map(authorities.map((authority) => [authority, authority.citation] as const));
+    const notSaidWhich = (otherDocument: CuriaDocumentType) => {
+      const parsed = pinpointForShortForm(text, span.index, spanEnd + (cited?.length ?? 0), segment, false);
+      resolved.push({
+        label: 'Unconfirmed short-form citation', value: span.value, index: span.index, source: 'curia',
+        status: 'unresolved_not_found', otherDocument, locator: parsed?.locator, pinpoint: parsed?.pinpoint,
+      });
+    };
+    if (introduced.opinionOrJudgment && authorities.length) {
+      const [{ method }] = authorities;
+      const both = opinionOrJudgment(authorities.map((authority) => authority.citation), registry).map((citation) => ({ citation, method }));
+      if (!both.length) { notSaidWhich('opinion'); continue; }
+      for (const authority of both) asCited.set(authority, authority.citation);
+      authorities.splice(0, authorities.length, ...both);
+    }
+    if (kindNamed) {
+      const ofThatKind = authorities.filter((authority) => authority.citation.documentType === kindNamed);
+      if (!ofThatKind.length) {
+        for (const authority of authorities) {
+          const meant = documentInTheSameCase(authority.citation, kindNamed, registry);
+          if (meant && !ofThatKind.some((other) => sameAuthority(other.citation, meant))) { authority.citation = meant; ofThatKind.push(authority); }
+        }
+      }
+      if (!ofThatKind.length) {
+        if (hardMatches.some((citation) => citation.documentType === kindNamed && authorities.some((authority) => isItsOwnName(span.index, span.value.length, authority.citation)))) continue;
+        notSaidWhich(kindNamed);
+        continue;
+      }
+      authorities.splice(0, authorities.length, ...ofThatKind);
+    }
+
     // A footnote can name a source both by its short form and by its full identifier in
     // the same sentence ("See Akzo Nobel, ECLI:EU:C:2010:512, para. 40", or "Case
     // C-550/07 P, Akzo Nobel … v Commission") — that is one citation, not two, so the
     // short form is dropped when a hard match in the same footnote already names the
     // same authority.
     if (authorities.some((authority) => hardMatches.some((citation) => sameAuthority(toRegistered(citation), authority.citation)))) continue;
+    if (authorities.length && authorities.every((authority) => isItsOwnName(span.index, span.value.length, authority.citation))) continue;
 
     const actsOnly = authorities.every((authority) => authority.citation.source === 'eur-lex');
     const parsed = pinpointForShortForm(text, span.index, spanEnd + (cited?.length ?? 0), segment, actsOnly);
@@ -3152,35 +3626,37 @@ function resolveShortForms(
     // footnote named is what the drafter used to say which, so it settles it — provided
     // that footnote is above this one and cites exactly one of them.
     const note = cited?.footnote;
-    const inNote = note !== undefined && note >= 1 && note < footnoteNumber && authorities.length > 1
-      ? authorities.filter((authority) => (history[note - 1] ?? []).some((established) => sameAuthority(established.citation, authority.citation)))
-      : [];
+    // Of the case's document it cites: "Opinion of Advocate General Wahl in Intel, cited in footnote
+    // 2" can point at the footnote that cites the judgment.
+    const citedInNote = (authority: (typeof authorities)[number]) => note !== undefined && note >= 1 && note < footnoteNumber
+      && (history[note - 1] ?? []).some((established) => [authority.citation, asCited.get(authority)!].some((citation) => sameAuthority(established.citation, citation)));
+    const inNote = authorities.length > 1 ? authorities.filter(citedInNote) : [];
     if (authorities.length === 1 || inNote.length === 1) {
       const [authority] = authorities.length === 1 ? authorities : inNote;
-      const citedIn = note === undefined ? undefined : {
-        footnote: note,
-        agrees: note >= 1 && note < footnoteNumber
-          && (history[note - 1] ?? []).some((established) => sameAuthority(established.citation, authority.citation)),
-      };
+      const citedIn = note === undefined ? undefined : { footnote: note, agrees: citedInNote(authority) };
       const { statedDate: _asRegistered, ...known } = authority.citation;
       resolved.push({
-        ...known, ...optionalStatedDate(statedDateDirectlyBefore(text, span.index, segment.start) ?? lastDateGiven(authority.citation, registry)),
+        ...known, ...(kindNamed ? { documentTypeStated: true } : {}),
+        ...optionalStatedDate(statedDateDirectlyBefore(text, span.index, segment.start) ?? lastDateGiven(authority.citation, registry)),
         value: span.value, index: span.index, status: 'resolved',
         resolutionMethod: authorities.length === 1 ? authority.method : 'numbered_footnote',
         locator: parsed?.locator, pinpoint: parsed?.pinpoint, ...(citedIn ? { citedIn } : {}),
       });
     } else {
-      resolved.push(ambiguous(span, authorities.map((authority) => authority.citation), parsed));
+      resolved.push({
+        ...ambiguous(span, authorities.map((authority) => authority.citation), parsed, statedDateDirectlyBefore(text, span.index, segment.start)),
+        ...(introduced.opinionOrJudgment ? { otherDocument: 'opinion' } : {}),
+      });
     }
   }
 
   return resolved;
 }
 
-function ambiguous(span: ShortFormSpan, candidates: RegisteredCitation[], parsed: ReturnType<typeof parsePinpoint>): CitationMatch {
+function ambiguous(span: ShortFormSpan, candidates: RegisteredCitation[], parsed: ReturnType<typeof parsePinpoint>, date?: string): CitationMatch {
   return {
     label: 'Unconfirmed short-form citation', value: span.value, index: span.index, source: 'curia',
-    status: 'unresolved_ambiguous', candidates: candidates.map(toCandidate),
+    status: 'unresolved_ambiguous', candidates: candidates.map(toCandidate), ...optionalStatedDate(date),
     locator: parsed?.locator, pinpoint: parsed?.pinpoint,
   };
 }
@@ -3440,7 +3916,13 @@ function unresolvedShortForms(
 
       const span: ShortFormSpan = { index, value, key: value.toLowerCase() };
       const parsed = parsePinpoint(text, index + match[1].length, segment.end);
-      const frequent = frequentCasesFor(value);
+      // "Opinion of Advocate General Wahl in Intel, point 5" proposes the Opinion, never the judgment.
+      const introduced = introducedAs(text, index, segment.start);
+      const kindNamed = introduced.kind;
+      const known = frequentCasesFor(value).map(frequentCaseAsCitation);
+      const frequent = kindNamed ? known.flatMap((entry) => documentInTheSameCase(entry, kindNamed, []) ?? [])
+        : introduced.opinionOrJudgment ? opinionOrJudgment(known, []) : known;
+      const otherDocument = known.length ? kindNamed ?? (introduced.opinionOrJudgment ? 'opinion' : undefined) : undefined;
 
       if (frequent.length === 1) {
         // Offered, not asserted. Everything above this point is Ibid reading the
@@ -3451,15 +3933,16 @@ function unresolvedShortForms(
         found.push({
           label: 'Suggested from known cases', value, index, source: 'curia',
           status: 'unconfirmed_suggestion', resolutionMethod: 'fallback_table',
-          candidates: [toCandidate(frequentCaseAsCitation(frequent[0]))],
+          candidates: [toCandidate(frequent[0])],
           locator: parsed?.locator, pinpoint: parsed?.pinpoint,
         });
       } else if (frequent.length > 1) {
-        found.push(ambiguous(span, frequent.map(frequentCaseAsCitation), parsed));
+        found.push({ ...ambiguous(span, frequent, parsed), ...(introduced.opinionOrJudgment ? { otherDocument } : {}) });
       } else {
         found.push({
           label: 'Unconfirmed short-form citation', value, index, source: 'curia',
-          status: 'unresolved_not_found', locator: parsed?.locator, pinpoint: parsed?.pinpoint,
+          status: 'unresolved_not_found', ...(otherDocument ? { otherDocument } : {}),
+          locator: parsed?.locator, pinpoint: parsed?.pinpoint,
         });
       }
     }

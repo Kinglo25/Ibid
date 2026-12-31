@@ -176,16 +176,20 @@ built from this repository's own source plus React.
 
 ## Accounts, storage and retention
 
-No user accounts, no sign-in, no user identifier of any kind. The server logs only its own
-startup and startup failures (`api/server.mjs`) — it does not log requests.
+No user accounts, no sign-in, no user identifier of any kind. The server does not log
+requests. It logs its own startup and startup failures, and one thing more: where answering a
+request fails in a way the code did not foresee, that error and its stack, so that an operator
+can see it happened (`api/server.mjs`). The lookup is not written with it, nor where it came
+from.
 
 **The server does write to disk, in exactly one place, and it is worth being precise about
 what.** It keeps the EU legal documents it has retrieved from `publications.europa.eu` —
 the judgments and legislation themselves — in a cache directory
 (`api/src/document-store.ts`), so that a citation of an authority already retrieved costs a
 conditional request that CELLAR answers with `304` and no body, rather than another download
-of the same text. Each entry is the document's HTML plus its `ETag`, `Last-Modified`, and
-the time it was last confirmed.
+of the same text. Each entry is the document's HTML plus its `ETag`, `Last-Modified`, the
+time it was last confirmed and, for a French text shown because no English one could be, the
+time the English was last asked for.
 
 - **What is written:** public EU legal texts, byte for byte as the Publications Office
   serves them. The same documents anyone can fetch from EUR-Lex without an account. It also holds the *text extracted from* a published
@@ -194,8 +198,8 @@ the time it was last confirmed.
   and has no text, so it is not downloaded again to learn the same thing.
 - **What is never written:** anything from the user's document. Nothing from the document
   reaches the server in the first place — the analysis is entirely local to the task pane —
-  so there is nothing of the user's for this to hold. The cache key is the CELEX identifier,
-  the language, and the format; no part of it comes from the user's text.
+  so there is nothing of the user's for this to hold. The cache key is the public identifier
+  the document was asked for by, its CELEX or its ECLI, with the language and the format.
 - **Where:** outside the repository by default (`$XDG_CACHE_HOME/ibid/documents`,
   `%LOCALAPPDATA%\Ibid\Cache\documents`, or `~/.cache/ibid/documents`). Set
   `IBID_CACHE_DIR` to place it deliberately, or `IBID_CACHE_ENTRIES=0` to run with no disk
@@ -231,7 +235,7 @@ shared secret, or an authenticating proxy. The CORS header is not a control here
 `api/server.mjs` does read `IBID_EURLEX_API_KEY` and `IBID_EURLEX_BEARER_TOKEN`, which can
 look like authentication at a glance. They are the opposite direction: credentials this
 server presents *to* EUR-Lex, never anything it demands of a caller. The only inbound
-headers the handler reads at all are `origin` and `host`.
+header the handler reads at all is `origin`.
 
 **2. Request throttling is global, not per-caller.** The resolver spaces its outbound
 requests by `minRequestIntervalMs` (default 1000ms) through a single serial queue held in
@@ -334,16 +338,18 @@ grep -n "Permissions" addin/manifest.xml
 # Exactly what is put on the wire — eleven named fields, no spread.
 sed -n '/^function lookupFor/,/^}/p' addin/src/ui/App.tsx
 
-# Everything the server writes to disk, and the only place it does. Expect hits in
-# document-store.ts alone — the retrieved-document cache described above.
+# Everything the server writes to disk, and the only place it does: document-store.ts, the
+# retrieved-document cache described above. static-files.ts, the other hit, only reads the
+# pane's own files, where IBID_STATIC_DIR has this server serve them.
 grep -rn "node:fs\|writeFile\|createWriteStream\|appendFile" api/src/ api/server.mjs
 
-# What goes into a cache entry: the document, its validators, and when it was confirmed.
-# Nothing caller-supplied beyond the CELEX, language and format that form the key.
+# What goes into a cache entry: the document, its validators, when it was confirmed, and when
+# the preferred language was last asked for. Nothing caller-supplied beyond the identifier,
+# language and format that form the key.
 sed -n '/export type StoredDocument/,/^};/p' api/src/document-store.ts
 grep -n "function documentKey" -A 3 api/src/index.ts
 
-# The server logs startup only, never requests.
+# The server logs its startup, and an error it did not foresee. Never a request.
 grep -n "console\." api/server.mjs
 
 # Runtime supply chain: pdfjs-dist for the API, react + react-dom for the pane.
@@ -356,7 +362,7 @@ npm audit
 # The claims above that are weaknesses, checkable the same way.
 grep -n "Content-Security-Policy" addin/index.html          # expect no hits (point 4)
 grep -n "MAX_CACHED_PREVIEWS\|DEFAULT_MAX_ENTRIES" api/src/index.ts api/src/document-store.ts   # bounded (point 3)
-grep -n "request.headers" api/server.mjs                     # only origin and host (point 1)
+grep -n "request.headers" api/server.mjs                     # only origin (point 1)
 sed -n '/^function cellarUrl/,/^}/p' api/src/index.ts       # encodeURIComponent, fixed base
 sed -n '/^function ecliUrl/,/^}/p' api/src/index.ts         # the same, for the /ecli path
 ```

@@ -102,14 +102,14 @@ official language *except* Irish, so Maltese genuinely exists for it.
 
 ## Two identifiers, not one
 
-A document is asked for by its CELEX first and, if CELLAR answers that it has never heard of
-that identifier, by its ECLI (`https://publications.europa.eu/resource/ecli/…`). The CELEX
-Ibid sends is derived from the citation; the ECLI is quoted from it. CELLAR holds some case
-law — recent orders in particular — indexed by the second and not the first, so this is the
-difference between showing the cited paragraph and showing a link to go and find it.
+A court document is asked for by its ECLI first (`https://publications.europa.eu/resource/ecli/…`)
+and, where the citation gives none or CELLAR answers that it has never heard of it, by its CELEX.
+The ECLI is quoted from the citation; the CELEX is derived from it, and the two can disagree. CELLAR
+also holds some case law — recent orders in particular — indexed by the ECLI and not the CELEX, so
+this is the difference between showing the cited paragraph and showing a link to go and find it.
 
-Only a `404` falls through to the ECLI; any other status fails immediately, since a second
-identifier will not fix a server failing for an unrelated reason. Each identifier is cached
+Only a `404` falls through to the next identifier; any other status fails immediately, since a
+second identifier will not fix a server failing for an unrelated reason. Each identifier is cached
 under its own key, so a document that resolved by ECLI is revalidated by ECLI.
 
 ## Language and translation, continued

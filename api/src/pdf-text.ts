@@ -234,9 +234,11 @@ export type RecitalRun = { from: number; to: number };
  * a sentence, else a word — and marked `[…]` so that what is shown is never mistaken for all
  * of it. A passage cut silently reads as complete, and the words dropped from the end of a
  * paragraph are as often as not the ones that qualify it ("…, unless the contrary is shown").
+ *
+ * `more` where the citation names further passages that are not in `text` at all.
  */
-export function boundedPassage(text: string, maxLength: number): { text: string; truncated: boolean } {
-  if (text.length <= maxLength) return { text, truncated: false };
+export function boundedPassage(text: string, maxLength: number, more = false): { text: string; truncated: boolean } {
+  if (text.length <= maxLength) return more ? { text: `${text}\n\n[…]`, truncated: true } : { text, truncated: false };
   const window = text.slice(0, maxLength);
   const floor = Math.floor(maxLength * 0.6);
   const cut = [window.lastIndexOf('\n'), window.search(/[.;:](?=\s[^.;:]*$)/), window.lastIndexOf(' ')]
@@ -265,12 +267,13 @@ export const END_OF_RECITALS = /\b(?:HA(?:S|VE) ADOPTED TH(?:IS|E PRESENT) DECIS
  * of text and no numbered recitals at all) and for a pinpoint that is simply not there.
  * `unlocated` is every run whose first recital is not there, so that a footnote citing three
  * passages and finding two is shown as two of three rather than as the whole of it.
+ * `truncated` where the text was cut, or `more` passages are cited than were asked for here.
  */
 export function locateRecitals(
   text: string,
   runs: readonly RecitalRun[],
-  options: { maxLength?: number } = {},
-): { excerpt?: string; unlocated: RecitalRun[] } {
+  options: { maxLength?: number; more?: boolean } = {},
+): { excerpt?: string; unlocated: RecitalRun[]; truncated?: true } {
   const maxLength = options.maxLength ?? 20_000;
   const anchors = anchorsOf(text);
 
@@ -290,9 +293,9 @@ export function locateRecitals(
     const closing = END_OF_RECITALS.exec(passage.slice(1));
     passages.push(withoutTrailingHeadings((closing ? passage.slice(0, closing.index + 1) : passage).trim()));
   }
-  return passages.length
-    ? { excerpt: boundedPassage(passages.join('\n\n…\n\n'), maxLength).text, unlocated }
-    : { unlocated };
+  if (!passages.length) return { unlocated };
+  const shown = boundedPassage(passages.join('\n\n…\n\n'), maxLength, options.more);
+  return { excerpt: shown.text, unlocated, ...(shown.truncated ? { truncated: true } : {}) };
 }
 
 /**
@@ -477,8 +480,8 @@ const SECTION_HEADING = /^[ \t]*(\d+(?:\.\d+)*)\.?[ \t]+(?=[\p{Lu}‘“"'[(])/g
 export function locateSections(
   text: string,
   runs: readonly SectionRun[],
-  options: { maxLength?: number } = {},
-): { excerpt?: string; unlocated: string[] } {
+  options: { maxLength?: number; more?: boolean } = {},
+): { excerpt?: string; unlocated: string[]; truncated?: true } {
   const maxLength = options.maxLength ?? 20_000;
   const headings: Array<{ number: string; parts: number[]; index: number }> = [];
   for (const match of text.matchAll(SECTION_HEADING)) {
@@ -507,10 +510,10 @@ export function locateSections(
   }
   if (!passages.length) return { unlocated };
   const joined = passages.join('\n\n…\n\n');
+  if (joined.length <= maxLength && !options.more) return { excerpt: joined, unlocated };
   // A section can run to tens of thousands of characters. Cut where a line ends and say so,
   // rather than stopping mid-word as though that were where the section stops.
-  const excerpt = joined.length > maxLength
-    ? `${joined.slice(0, joined.lastIndexOf('\n', maxLength) > 0 ? joined.lastIndexOf('\n', maxLength) : maxLength).trimEnd()}\n[…]`
-    : joined;
-  return { excerpt, unlocated };
+  const lineEnd = joined.lastIndexOf('\n', maxLength);
+  const kept = joined.length > maxLength ? joined.slice(0, lineEnd > 0 ? lineEnd : maxLength) : joined;
+  return { excerpt: `${kept.trimEnd()}\n[…]`, unlocated, truncated: true };
 }

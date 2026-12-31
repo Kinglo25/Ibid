@@ -1,5 +1,8 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { buildCommissionCaseIndex, caseNamesAgree, createCommissionCaseIndexLoader, identifyCommissionCase } from '../src/commission-cases.ts';
 
 /**
@@ -379,6 +382,20 @@ describe('keeping the index without ever failing a lookup', () => {
     const index = await loader.get();
     assert.equal(index.size, 0);
     assert.deepEqual(index.find('AT.37990'), []);
+  });
+
+  test('so does one that stops part-way, instead of keeping every citation waiting', { timeout: 10_000 }, async (t) => {
+    // Every Commission citation waits for this download, and it had no limit at all.
+    const server = createServer((request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      if (request.url === '/whole') response.end(body());
+      else response.write(body().slice(0, 40));
+    }).listen(0, '127.0.0.1');
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    await once(server, 'listening');
+    const at = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const loader = createCommissionCaseIndexLoader({ datasets: [`${at}/stalls`, `${at}/whole`], timeoutMs: 1_000 });
+    assert.equal((await loader.get()).find('AT.37990').length, 1);
   });
 
   test('one dataset failing still indexes the other', async () => {
