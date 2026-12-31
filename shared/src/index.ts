@@ -198,9 +198,16 @@ export type CitationMatch = {
    * The name is what resolves the citation; the number is the drafter's cross-reference, and
    * it goes wrong on its own when footnotes are added or moved. A number pointing at a
    * footnote that cites something else is not a reason to doubt the name, but it is a
-   * drafting error the reviewer will want to hear about.
+   * drafting error the reviewer will want to hear about. `notAbove` is set where the number is of
+   * this footnote or a later one, which nothing here has read.
+   *
+   * On a citation that is not resolved, `agrees` says whether that footnote cites one of the
+   * candidates, or several. Where it cites only some of them, those are the ones offered, or `doubt`
+   * says why not: the numbers in this document lead to other footnotes than they say, or the
+   * document defines the name for another case. `unreadPinpoint` is as above: "Intel (n 5) 54" can
+   * be a page of the report, and is not read as paragraph 54.
    */
-  citedIn?: { footnote: number; agrees: boolean };
+  citedIn?: { footnote: number; agrees: boolean; notAbove?: true; doubt?: 'numbers' | 'definition'; unreadPinpoint?: true };
   /**
    * Where the footnote contradicts the identifier it gives: a date whose year is not the
    * ECLI's, or a case number of one court beside an ECLI of the other. The identifier is what
@@ -369,6 +376,8 @@ const PINPOINT_BEFORE = new RegExp(`${PINPOINT_KEYWORD}\\s*(\\d+(?:\\(\\d+\\))?(
  * first, since it is the pinpoint nearest the citation.
  */
 const ADJACENT_BARE_PARA = new RegExp(`^[\\s,;:]*(?:at\\s+)?para\\s+(\\d+(?:\\(\\d+\\))?${PINPOINT_RANGE}${PINPOINT_FOLLOWING}${PINPOINT_JOINER})`, 'i');
+/** A pinpoint directly after a name or a bracket, bare "para" included for the same reason. */
+const PINPOINT_NEXT = String.raw`\s*,?\s*(?:at\s+)?(?:${PINPOINT_KEYWORD}|\bparas?\b)\s*\d`;
 const PINPOINT_ITEM = /^(\d+)(?:\((\d+)\))?(?:\(([a-z]{1,3})\))?(?:\s*(?:[–—‑-]|\bto\b|à)\s*(\d+))?/i;
 /** How far after a citation its pinpoint may begin. */
 const PINPOINT_SCAN_WINDOW = 160;
@@ -1121,10 +1130,12 @@ function labelForDocumentType(documentType: CuriaDocumentType, defaultLabel: str
  */
 // Not the "v." of a German judgment's date: "Urt. v. 10.09.2024, C-48/22 P – Google und Alphabet/Kommission".
 const PARTY_SEPARATOR = /\s+(?:v\.?(?!\s*\d{1,2}\.\s?(?:\d|\p{L}))|vs\.?|contre)\s+/iu;
+const PARTY_SEPARATORS = new RegExp(PARTY_SEPARATOR.source, 'giu');
 /** A bracket after a case name that says which formation sat, not what the case is called. */
 const COURT_FORMATION = /\b(?:chambers?|chambres?|full\s+court|court|cour|tribunal|pl[ée]ni[èe]re|assembl[ée]e|formation)\b/i;
 /** The French form of the separator: `Intel/Commission`, `Commission/Italie`. One slash, between two names. */
 const FRENCH_PARTY_SEPARATOR = /(?<=[\p{L}.)])\s?\/\s?(?=\p{Lu})/u;
+const FRENCH_PARTY_SEPARATORS = new RegExp(FRENCH_PARTY_SEPARATOR.source, 'gu');
 const CASE_GROUP_PREFIX = new RegExp(
   String.raw`^(?:(?:joined\s+)?(?:cases?|affaires?(?:\s+jointes?)?)\s+)?(?:(?:${CASE_NUMBER_INLINE}|\d{1,3}\/\d{2}(?![\d\/])(?:\s*(?:${CASE_SUFFIX})${CASE_SUFFIX_ENDS})?)(?:\s*(?:,|and|et|&|to|à)\s*)?)+(?:\s*[–—-]\s*)?`,
   'i',
@@ -1206,6 +1217,36 @@ const BARE_IDENTIFIER_FRAGMENT = new RegExp(
  */
 const CASE_KEYWORD_ONLY = /^(?:joined\s+)?(?:cases?|affaires?(?:\s+jointes?)?)$/i;
 
+const CASE_GROUPS = new RegExp(String.raw`\b(?:joined\s+)?(?:cases?|affaires?(?:\s+jointes?)?)\s+(?=${CASE_NUMBER_INLINE}|\d{1,3}\/\d{2}(?![\d\/]))`, 'gi');
+/**
+ * A piece of a sentence from its last "Case C-209/10" on. What stands between a case's number and
+ * its ECLI is its name, and what comes before the number is no part of it: "The DGs refer to Case
+ * 75/84 Metro v Commission", "see e.g. Case C-209/10 Post Danmark v Konkurrencerådet" had no name.
+ */
+const fromItsNumber = (piece: string) => piece.slice([...piece.matchAll(CASE_GROUPS)].at(-1)?.index ?? 0);
+
+const LEGAL_FORM_NEXT = /^\s*(?:S\.?L\.?U?|S\.?A\.?(?:S\.?|R\.?L\.?)?|S\.?p\.?A|S\.?r\.?l|Inc|Ltd|Limited|LLC|LP|plc|Corp|Co|AG|SE|GmbH|KG|N\.?V|B\.?V|A\/?S|AB|Oy|Lda)\.?\s+(?:v\.?|vs\.?|and|&|contre|et)\s/;
+const NAME_ONLY = /^(?:(?:[\p{Lu}\d&][\p{L}\d.'’&-]*|and|of|the|for|d[eiu]|de[lrs]|l[ae]s?|et|[ey]|v[ao]n)(?:\s+|$))+$/u;
+/**
+ * The pieces a sentence's commas, semicolons and brackets cut it into, with a company's legal form
+ * left on its name: "European Superleague Company, SL v Fédération internationale de football
+ * association" was titled "SL v Fédération …", and nothing found it by its name. Only behind a
+ * name: "Judgment of 2 March 2021, AB v Commission" is an anonymised party, whole.
+ */
+function piecesOf(sentence: string, nameIn: (piece: string) => string): string[] {
+  const pieces: string[] = [];
+  let start = 0;
+  for (const { index, 0: mark } of sentence.matchAll(/[,;(]/g)) {
+    if (mark === ',' && LEGAL_FORM_NEXT.test(sentence.slice(index + 1))) {
+      const party = nameIn(/[^,;(]*$/.exec(sentence.slice(0, index))![0]);
+      if (NAME_ONLY.test(party) && looksLikeCaseName(party) && !COURT_FORMATION.test(party)) continue;
+    }
+    pieces.push(sentence.slice(start, index));
+    start = index + 1;
+  }
+  return [...pieces, sentence.slice(start)];
+}
+
 function caseNameBefore(text: string, index: number, segmentStart: number): string | undefined {
   // A term defined between the case number and the ECLI is not the name: "(6/72, ci-après
   // l’« arrêt Continental Can », EU:C:1973:22)" names its case before the number.
@@ -1217,7 +1258,12 @@ function caseNameBefore(text: string, index: number, segmentStart: number): stri
   const sentence = reached.slice(lastSentenceStart(reached)).trimStart();
   // "Order of December 9, 2021, Servizio Elettrico Nazionale": the date's comma parts nothing.
   const before = sentence.replace(new RegExp(`\\b${MONTH_THEN_DAY}(?=\\d{4})`, 'gi'), (date) => date.replace(',', ' '));
-  const fragments = before.split(/[,;(]/).map((fragment) => fragment.trim());
+  // A number cited alone can have its name on either side, and in "Case C-375/04 Commission v
+  // Luxembourg and Case C-376/04 Commission v Belgium" the one before it is the other case's.
+  const byEcli = /^(?:ECLI:)?EU:/i.test(text.slice(index, index + 8));
+  const nameIn = (piece: string) => (byEcli ? tidyCaseName(tidyCaseName(fromItsNumber(piece)).replace(CASE_GROUP_PREFIX, '')) : tidyCaseName(piece));
+  const raw = piecesOf(before, nameIn);
+  const fragments = raw.map((fragment) => fragment.trim());
 
   let cursor = fragments.length - 1;
   let steppedOverIdentifier = false;
@@ -1239,9 +1285,9 @@ function caseNameBefore(text: string, index: number, segmentStart: number): stri
   // runs back to the fragment holding the "v". Read alone it titled the judgment "UEFA)".
   if (nickname && cursor > 1 && !PARTY_SEPARATOR.test(fragments[cursor - 1])) {
     for (let at = cursor - 1; at >= Math.max(0, cursor - 6); at -= 1) {
-      const parties = tidyCaseName(fragments[at]);
+      const parties = nameIn(fragments[at]);
       if (!PARTY_SEPARATOR.test(parties)) continue;
-      const from = before.lastIndexOf(fragments[at].trim());
+      const from = before.lastIndexOf(parties);
       const to = before.lastIndexOf(fragments[cursor].trim()) + fragments[cursor].trim().length;
       const whole = from >= 0 && to > from ? tidyCaseName(before.slice(from, to)) : '';
       if (whole && looksLikeCaseName(whole)) return whole;
@@ -1269,7 +1315,6 @@ function caseNameBefore(text: string, index: number, segmentStart: number): stri
   // last piece read alone titled the judgment "Italy) v Commission and Others". A piece closing
   // a bracket it did not open is read back to where that bracket was opened.
   const unmatched = (piece: string) => (piece.match(/\)/g)?.length ?? 0) - (piece.match(/\(/g)?.length ?? 0);
-  const raw = before.split(/[,;(]/);
   const startOf = (at: number) => raw.slice(0, at).reduce((length, piece) => length + piece.length + 1, 0);
   const end = startOf(cursor) + raw[cursor].length;
   let first = cursor;
@@ -1283,9 +1328,12 @@ function caseNameBefore(text: string, index: number, segmentStart: number): stri
   // "dans l'affaire": "Conclusions de l'avocat général Wahl dans l'affaire Intel/Commission".
   const preamble = DOCUMENT_PREFIX.test(tidyCaseName(fragments[cursor]))
     ? /\b(?:in|dans\s+(?:l['’]affaire|les\s+affaires(?:\s+jointes)?))\s+(.+)$/i.exec(fragments[cursor]) : null;
-  const fragment = tidyCaseName(preamble ? preamble[1] : fragments[cursor]);
+  const stated = preamble ? preamble[1] : fragments[cursor];
+  const fragment = tidyCaseName(byEcli && !steppedOverIdentifier ? fromItsNumber(stated) : stated);
   const followsCaseNumber = steppedOverIdentifier || CASE_GROUP_PREFIX.test(fragment);
-  const candidate = tidyCaseName(fragment.replace(CASE_GROUP_PREFIX, ''));
+  const parties = tidyCaseName(fragment.replace(CASE_GROUP_PREFIX, ''));
+  // Past the length of a name with every party's abbreviation in brackets, and a name without them.
+  const candidate = parties.length > 120 ? tidyCaseName(parties.split('(')[0]) : parties;
 
   if (!looksLikeCaseName(candidate)) return undefined;
   if (PARTY_SEPARATOR.test(candidate) || followsCaseNumber || preamble || DOCUMENT_PREFIX.test(previous)) return candidate;
@@ -1322,9 +1370,57 @@ function caseNameAfter(text: string, endIndex: number, segmentEnd: number): stri
   // Seitlinger and Others". A name holding an identifier is a name no short form in the
   // document can ever match, so the case goes unresolvable everywhere it is referred to
   // again.
-  const untilNextNumber = after.split(new RegExp(CASE_NUMBER_INLINE, 'i'))[0] ?? '';
-  const candidate = tidyCaseName(untilNextNumber.split(/[,;([]/)[0]?.replace(/\s+(?:and|et|&|to|à)\s*$/i, '') ?? '');
+  // So do the "Case" in front of one, "Case C-333/21 European Superleague and Case C-377/20 …", and
+  // the end of the sentence or of the bracket the case is cited in.
+  const untilNextNumber = after.split(CASE_GROUPS)[0].split(new RegExp(CASE_NUMBER_INLINE, 'i'))[0];
+  const inItsClause = untilNextNumber.split(/[,;([)]|\.\s+(?=\d)/)[0];
+  const sentenceEnd = sentenceEndIn(inItsClause);
+  const candidate = tidyCaseName((sentenceEnd < 0 ? inItsClause : inItsClause.slice(0, sentenceEnd)).replace(/\s+(?:and|et|&|to|à)\s*$/i, ''));
   return looksLikeCaseName(candidate) ? candidate : undefined;
+}
+
+const ANY_CASE_NUMBER = String.raw`(?:${CASE_NUMBER_INLINE}|\b\d{1,3}\/\d{2}(?![\d\/])(?:\s*(?:${CASE_SUFFIX})${CASE_SUFFIX_ENDS})?|\bAT\.?\s?\d{5})`;
+const NUMBER_IN_FRONT = new RegExp(String.raw`${ANY_CASE_NUMBER}([\s,:–—-]*)$`, 'i');
+/** A name past a comma, with a number of its own next: "C-209/10, Unilever Italia C-680/20". */
+const NAME_AND_ITS_NUMBER = new RegExp(String.raw`^\s*,\s*([^,;()]{2,120}?)(?:\s*\([^()]*\))?(\s*,)?[\s–—-]*(?:from\s+)?(?:(?:cases?|affaires?)\s+)?${ANY_CASE_NUMBER}`, 'i');
+/** What stands in front of a case number and names no case: "CJEU, C-52/09", "Pending Case T-738/16". */
+const NO_CASE_IN_FRONT = /^(?:CJEU|ECJ|CJEC|CFI|GC|GCEU|CJUE|CJCE|TUE|TPI(?:CE)?|EuGH?)$|\b(?:cases?|affaires?)$/i;
+
+/** The name a case number has in front of it: "TeliaSonera, C-52/09", "the judgment in Intel v Commission (C-413/14 P". */
+function nameInFront(text: string, index: number, floor: number): { name: string; at: number } | undefined {
+  const from = Math.max(floor, index - 200);
+  const found = NAME_IN_FRONT.exec(text.slice(from, index));
+  const name = tidyCaseName(found?.[1] ?? '');
+  if (!found || !looksLikeCaseName(name) || NO_CASE_IN_FRONT.test(name) || SENTENCE_OPENER.test(name) || COURT_FORMATION.test(name)) return undefined;
+  return { name, at: from + found.index };
+}
+
+/**
+ * Whether the name that begins at `at` is the one of the case number in front of it: "C-375/04
+ * Commission v Luxembourg, C-376/04 …". Between commas it can be either's, and what stands in front
+ * of the list's first number says which way round it is written: "Case C-52/09, TeliaSonera, Case
+ * C-209/10, Post Danmark", or "TeliaSonera, C-52/09, Post Danmark, C-209/10".
+ */
+function isOfTheNumberInFront(text: string, at: number, floor: number): boolean {
+  const from = Math.max(floor, at - 40);
+  const number = at < floor ? null : NUMBER_IN_FRONT.exec(text.slice(from, at));
+  if (!number) return false;
+  const itsOwn = number[1].includes(',') ? nameInFront(text, from + number.index, floor) : undefined;
+  return !itsOwn || isOfTheNumberInFront(text, itsOwn.at, floor);
+}
+
+/** The name of a case cited by its number alone, which stands on either side of it. */
+function caseNameBeside(text: string, index: number, end: number, segment: { start: number; end: number }): string | undefined {
+  const before = caseNameBefore(text, index, segment.start);
+  const after = caseNameAfter(text, end, segment.end);
+  if (!after) return before;
+  if (before) return isOfTheNumberInFront(text, text.lastIndexOf(before, index), segment.start) ? after : before;
+  const next = NAME_AND_ITS_NUMBER.exec(text.slice(end, segment.end).replace(GROUP_CONTINUATION, ''));
+  const hasItsOwn = next !== null && after.startsWith(tidyCaseName(next[1]));
+  if (hasItsOwn && !next[2]) return undefined;
+  if (isOfTheNumberInFront(text, text.indexOf(after, end), segment.start)) return after;
+  // "the judgment in Intel v Commission, C-413/14 P, Google and Alphabet argued": the parties are in front.
+  return hasItsOwn || partiesOf(nameInFront(text, index, segment.start)?.name).length ? undefined : after;
 }
 
 // English and French only — see PINPOINT_KEYWORD for why the other official languages were
@@ -2107,7 +2203,7 @@ export function detectCitations(text: string): CitationMatch[] {
     const { documentType, stated } = documentTypeNear(text, index, match[0].length, named);
     const citation = {
       label: labelForDocumentType(documentType, 'CJEU case number'), value: caseNumber, index, source: 'curia', caseNumber,
-      caseName: caseNameBefore(text, index, segment.start) ?? caseNameAfter(text, index + match[0].length, segment.end),
+      caseName: caseNameBeside(text, index, index + match[0].length, segment),
       documentType, documentTypeStated: stated || undefined,
       ...optionalStatedDate(statedDateBefore(text, index, segment.start, named)), celex: celexForStated(caseNumber, { documentType, stated }),
       alternativeCelexes: alternativesFor(caseNumber, { documentType }), joinedCaseNumbers: siblingsOf(caseNumber), ...courtPinpointFor(index, index + match[0].length, caseNumber, documentType),
@@ -2130,7 +2226,7 @@ export function detectCitations(text: string): CitationMatch[] {
     const { documentType, stated } = documentTypeNear(text, index, match[0].length, named);
     const citation = {
       label: labelForDocumentType(documentType, 'CJEU case number'), value: caseNumber, index, source: 'curia', caseNumber,
-      caseName: caseNameBefore(text, index, segment.start) ?? caseNameAfter(text, index + match[0].length, segment.end),
+      caseName: caseNameBeside(text, index, index + match[0].length, segment),
       documentType, documentTypeStated: stated || undefined,
       ...optionalStatedDate(statedDateBefore(text, index, segment.start, named)), celex: celexForStated(caseNumber, { documentType, stated }),
       alternativeCelexes: alternativesFor(caseNumber, { documentType }), joinedCaseNumbers: siblingsOf(caseNumber), ...courtPinpointFor(index, index + match[0].length, caseNumber, documentType),
@@ -2391,9 +2487,15 @@ const DEFINED_TERM_SCAN_WINDOW = 160;
  * (Schrems II).` A name only — a capital, no digits, nothing after the bracket but the end
  * of the sentence or the clause — so "(Grand Chamber)", "(not yet published)" and
  * "(OJ 2016 L 119, p. 1)" are left alone; `looksLikeCaseName` and the formation check refuse
- * the rest.
+ * the rest. Or a paragraph: "ECLI:EU:C:2017:632 (Intel I) para. 138" (Akman and others, on the
+ * 2024 draft guidelines, who go on to cite "Intel I (n 23) para. 133").
  */
-const UNQUOTED_NICKNAME = /^\s*,?\s*\(\s*([A-ZÀ-Þ][^()\d,;:«»"“”‘’]{1,40}?)\s*\)(?=\s*(?:[.,;:]|$))/u;
+const UNQUOTED_NICKNAME = new RegExp(String.raw`^\s*,?\s*\(\s*([A-ZÀ-Þ][^()\d,;:«»"“”‘’]{1,40}?)\s*\)(?=\s*(?:[.,;:]|$)|${PINPOINT_NEXT})`, 'u');
+/** Where the case's own name, written after its number, ends: "Case C-240/22 P Commission v Intel (Intel II)". */
+function pastItsName(after: string, caseName: string | undefined): number {
+  const lead = /^[\s,:–—-]*/.exec(after)![0].length;
+  return caseName && after.startsWith(caseName, lead) ? lead + caseName.length : 0;
+}
 const DEFINED_TERMS = new RegExp(DEFINED_TERM.source, 'gi');
 
 /**
@@ -2529,9 +2631,16 @@ const PINPOINT_BESIDE_TERM = new RegExp(
   'i',
 );
 
+/**
+ * "Unilever (n 34) [52]" is paragraph 52: UK practice writes a judgment's paragraphs so, after the
+ * footnote's number. Four digits that make a year open the reference to a report, "[2017] ECR".
+ */
+const PASSAGE_NEXT = String.raw`(?:${PINPOINT_NEXT}|\s*,?\s*(?:at\s+)?\[\d)`;
+const PARAGRAPHS_IN_BRACKETS = /^[\s,;:]*(?:at\s+)?((?:\[(?!(?:19|20)\d{2}\])\d{1,4}(?:\s*(?:,|and|&|to|[–—‑-])\s*\d{1,4})*\](?:\s*(?:,|and|&|to|[–—‑-])\s*(?=\[\d))?)+)/i;
+
 /** The pinpoint a short form carries, where it carries one: beside it, or written before it. */
 function pinpointForShortForm(
-  text: string, spanStart: number, from: number, segment: { start: number; end: number }, actsOnly: boolean,
+  text: string, spanStart: number, from: number, segment: { start: number; end: number }, actsOnly: boolean, numbered = false,
 ): ParsedPinpoint | undefined {
   const before = actsOnly
     ? provisionBeforeTerm(text, spanStart, segment.start)
@@ -2542,7 +2651,9 @@ function pinpointForShortForm(
   const own = LEADING_OWN_PARAGRAPH.exec(text.slice(from, limit));
   const start = from + (own?.[0].length ?? 0);
   const beside = PINPOINT_BESIDE_TERM.exec(text.slice(start, limit));
-  return beside ? parsePinpoint(text, start + beside[0].length, limit) : undefined;
+  if (beside) return parsePinpoint(text, start + beside[0].length, limit);
+  const inBrackets = numbered && !actsOnly ? PARAGRAPHS_IN_BRACKETS.exec(text.slice(start, limit)) : null;
+  return inBrackets ? parsePinpoint(`paragraphs ${inBrackets[1].replace(/[[\]]/g, '')}`, 0) : undefined;
 }
 
 function provisionBeforeTerm(text: string, index: number, floor: number): ParsedPinpoint | undefined {
@@ -2677,7 +2788,7 @@ type RegisteredCitation = Pick<CitationMatch, 'label' | 'source' | 'celex' | 'al
 
 type RegistryEntry = {
   key: string;
-  method: 'explicit_alias' | 'generated_variant';
+  method: 'explicit_alias' | 'generated_variant' | 'numbered_footnote';
   /** A declared name that counts only where a pinpoint follows it — the name a defined term was built on. */
   needsPinpoint?: boolean;
   /** Reading-order rank, so the *nearest preceding* entry wins when a key was registered more than once. */
@@ -2750,6 +2861,13 @@ function caseIdentity(value: string): string {
   const proceeding = proceedingOf(value);
   return `${match[1]}-${Number(match[2])}/${match[3]}${proceeding ? ` ${proceeding}` : ''}`;
 }
+
+/** What stands between a name and an identifier that are one citation: "Intel (n 1), Case C-413/14 P, EU:C:2017:632". */
+const BESIDE_AN_IDENTIFIER = /^(?:[^\p{Ll};§¶[]|(?:[Cc]ases?|[Jj]oined|[Aa]ffaires?)(?!\p{L}))*$/u;
+
+/** Whether two citations are of one case, by its number: the judgment in it, and the Opinion. */
+const ofOneCase = (a: RegisteredCitation, b: RegisteredCitation) =>
+  a.caseNumber !== undefined && b.caseNumber !== undefined && caseIdentity(a.caseNumber) === caseIdentity(b.caseNumber);
 
 /**
  * Folds in everything the document has already said about this same authority. A footnote
@@ -3023,11 +3141,34 @@ const CITED_ELSEWHERE = new RegExp(
   'iu',
 );
 
-function citedElsewhere(text: string, end: number, limit: number): { length: number; footnote?: number } | undefined {
-  const match = CITED_ELSEWHERE.exec(text.slice(end, Math.min(limit, end + 80)));
-  if (!match) return undefined;
-  const footnote = match[1] ?? match[2] ?? match[3];
-  return { length: match[0].length, ...(footnote ? { footnote: Number(footnote) } : {}) };
+/**
+ * A footnote's number alone, as UK practice cites a case back: "Intel (n 5), para 54", and
+ * "(fn 5)", "(note 5)", "(see footnote 5)", "(supra n 5)", "[n 5]", "(n 5, para 54)". The bracket
+ * is part of it, so that the paragraph is looked for after it.
+ */
+const NOTE_IN_BRACKETS = String.raw`[(\[]\s*(?:(?:see|cf\.?|voir|v\.)\s+)?(?:(?:supra|above|(?:op|loc)\.?\s*cit\.?|pr[ée]c(?:it[ée]e?s?|\.)|(?:cited|quoted|referred\s+to|mentioned)(?:\s+(?:above|supra|earlier|previously))?)\s*,?\s*(?:(?:in|at|[àa]\s+la)\s+)?)?(?:(?:foot)?notes?(?:\s+de\s+bas\s+de\s+page)?|f\.?n\.?|nn?\.?)\s*(\d{1,3})(?:\s+(?:above|supra|ci-dessus))?(?:\s*[)\]]|(?=${PINPOINT_NEXT}))`;
+/**
+ * The same with no bracket, "Intel, n 5, para 54". A "footnote 5" written out so is taken only
+ * with a paragraph after it: "Opinion of Advocate General Wahl in Intel, footnote 5" is a place in
+ * the Opinion. "N 5/2008" is a State aid case.
+ */
+const NOTE_IN_LINE = String.raw`(?:\s*,\s*|\s+)(?:nn?\.?\s*(\d{1,3})(?![\p{L}\p{N}/]|\.\d)|(?:fn\.?|(?:foot)?note)\s*(\d{1,3})(?=${PINPOINT_NEXT}))`;
+const CITED_BY_NUMBER = new RegExp(String.raw`^(?:[\s,;:]*${NOTE_IN_BRACKETS}|${NOTE_IN_LINE})`, 'iu');
+
+/** Where the text says that the name standing from `start` to `end` was cited, and how far that runs. */
+function citedElsewhere(text: string, start: number, end: number, limit: number): { length: number; footnote?: number } | undefined {
+  const tail = text.slice(end, Math.min(limit, end + 80));
+  const words = CITED_ELSEWHERE.exec(tail);
+  const written = words?.[1] ?? words?.[2] ?? words?.[3];
+  // "“Intel” (n 5)" has the name alone in quotation marks. In "‘On the Road from Huawei’ (n 5)" they
+  // close a title, and the number is that paper's.
+  const quoted = /["“‘'«]\s?$/.test(text.slice(Math.max(0, start - 2), start)) ? /^\s?["”’'»]/.exec(tail)?.[0].length ?? 0 : 0;
+  // "Intel, cited above (n 5), para 54" says it both ways.
+  const reached = words?.[0].length ?? quoted;
+  const byNumber = written ? null : CITED_BY_NUMBER.exec(tail.slice(reached));
+  if (!words && !byNumber) return undefined;
+  const footnote = written ?? byNumber?.[1] ?? byNumber?.[2] ?? byNumber?.[3];
+  return { length: reached + (byNumber?.[0].length ?? 0), ...(footnote ? { footnote: Number(footnote) } : {}) };
 }
 
 /**
@@ -3052,14 +3193,21 @@ const SUPRA_NOTE_REFERENCE = new RegExp(
  * spans that resolution has already failed on, so they can be reported as gaps
  * instead of disappearing.
  */
+// The connector list includes the party separator, so a party-versus-party name is
+// captured whole: without it the span started at the *defendant* ("Akzo Nobel v
+// Commission, para. 40" reported just "Commission"). Longer alternatives come first so
+// "van"/"von" are not consumed by "v".
+const CAPITALISED_NAME = String.raw`${NAME_BOUNDARY_BEFORE}([A-ZÀ-Þ][\p{L}\d'’&.-]*(?:(?:\s+(?:and|of|the|de|du|des|la|le|von|van|vs\.?|v\.?|der|den|el|en|et|di|da|do|dos)?\s*|\s?\/\s?)[A-ZÀ-Þ][\p{L}\d'’&.-]*){0,5})`;
+/** A name straight behind a case's number, "COMP/M.2125, HypoVereinsbank/Bank Austria". What follows an "and" or a full stop can be another case. */
+const NAME_BEHIND = /^(?:[^\S\n]|[,:–—-])*["“‘«]?\s*(\p{Lu}(?:[\p{L}\d'’&-]|\.(?!\s))*(?:(?:\s+|\s*\/\s*)\p{Lu}(?:[\p{L}\d'’&-]|\.(?!\s))*){0,7})/u;
+const NAME_IN_FRONT = new RegExp(String.raw`${CAPITALISED_NAME}\s*(?:[,(:–—-]\s*(?:(?:[Jj]oined\s+)?(?:[Cc]ases?|[Aa]ffaires?)\s+)?)?$`, 'u');
+/** "Hoffmann (n 12)", "Google Shopping, n 12". */
+const NAME_AND_NUMBER = String.raw`(?:[\s,;:]*${NOTE_IN_BRACKETS}|${NOTE_IN_LINE})`;
 const SHORT_FORM_SPAN = new RegExp(
-  // The connector list includes the party separator, so a party-versus-party name is
-  // captured whole: without it the span started at the *defendant* ("Akzo Nobel v
-  // Commission, para. 40" reported just "Commission"). Longer alternatives come first so
-  // "van"/"von" are not consumed by "v".
-  String.raw`${NAME_BOUNDARY_BEFORE}([A-ZÀ-Þ][\p{L}\d'’&.-]*(?:\s+(?:and|of|the|de|du|des|la|le|von|van|vs\.?|v\.?|der|den|el|en|et|di|da|do|dos)?\s*[A-ZÀ-Þ][\p{L}\d'’&.-]*){0,5})(?=[\s,;:]*(?:(?:cited|quoted|referred\s+to|mentioned)\s+(?:above|supra|earlier|previously)[\s,;:]*|pr[ée]cit[ée]e?s?[\s,;:]*|supra[\s,;:]*|op\.\s*cit\.?[\s,;:]*)?(?:at\s+)?${PINPOINT_KEYWORD}\s*\d)`,
+  String.raw`${CAPITALISED_NAME}(?=[\s,;:]*(?:(?:cited|quoted|referred\s+to|mentioned)\s+(?:above|supra|earlier|previously)[\s,;:]*|pr[ée]cit[ée]e?s?[\s,;:]*|supra[\s,;:]*|op\.\s*cit\.?[\s,;:]*)?(?:at\s+)?${PINPOINT_KEYWORD}\s*\d|${NAME_AND_NUMBER})`,
   'gu',
 );
+const NUMBERED_NAME = new RegExp(String.raw`${CAPITALISED_NAME}(?=\s?["”»]?${NAME_AND_NUMBER})`, 'gu');
 
 export type FrequentCase = {
   /** The case name as the Court's own record states it. */
@@ -3176,6 +3324,13 @@ export type AcrossFootnotesOptions = {
 };
 
 export function detectCitationsAcrossFootnotes(footnoteTexts: readonly string[], options: AcrossFootnotesOptions = {}): CitationMatch[][] {
+  const { found, above } = readAcrossFootnotes(footnoteTexts, options, numbersLeadToTheirNames(footnoteTexts));
+  // Read again where a footnote's number chose between two cases and another number, further down,
+  // turned out not to hold: a footnote added at the top of a draft has moved them both.
+  return above.numberChose && !above.numbersHold ? readAcrossFootnotes(footnoteTexts, options, false).found : found;
+}
+
+function readAcrossFootnotes(footnoteTexts: readonly string[], options: AcrossFootnotesOptions, numbersHold: boolean): { found: CitationMatch[][]; above: Above } {
   const registry: RegistryEntry[] = [];
   let order = 0;
   // Registered before the first note, so a term a note defines again is the nearer definition
@@ -3195,8 +3350,11 @@ export function detectCitationsAcrossFootnotes(footnoteTexts: readonly string[],
    * footnote 14 looks back at it.
    */
   const history: EstablishedAuthority[][] = [];
+  const above: Above = {
+    history, footnotes: footnoteTexts, footnotesNaming: finder(footnoteTexts), proseNaming: finder(options.definitions ?? []), numbersHold, numberChose: false, suggested: [],
+  };
 
-  return footnoteTexts.map((text, position) => {
+  const found = footnoteTexts.map((text, position) => {
     const hardMatches = detectCitations(text).map((citation) => {
       if (citation.source !== 'curia') return citation;
       const typed = borrowCaseNumberForRelatedDocument(inheritStatedDocumentType(citation, registry), registry);
@@ -3231,12 +3389,17 @@ export function detectCitationsAcrossFootnotes(footnoteTexts: readonly string[],
       // marks: "Case C-311/18, ECLI:EU:C:2020:559 (Schrems II)." and then "Schrems II, point
       // 93" four times over (COM(2024) 357, footnotes 153 to 157), each one asked of the
       // reviewer to confirm. Only where nothing else stands between, and only a name.
-      const nickname = bracketed ? null : UNQUOTED_NICKNAME.exec(after);
+      // After the case's name too, "Case C-240/22 P Commission v Intel (Intel II) para. 179", but
+      // that bracket can hold what the case is about, and the name is a citation only where a
+      // paragraph or a footnote's number says so.
+      const beside = bracketed ? null : UNQUOTED_NICKNAME.exec(after);
+      const nameEnd = bracketed || beside || citation.source !== 'curia' ? 0 : pastItsName(after, citation.caseName);
+      const nickname = beside ?? (nameEnd ? UNQUOTED_NICKNAME.exec(after.slice(nameEnd)) : null);
       const named = nickname && looksLikeCaseName(nickname[1].trim()) && !COURT_FORMATION.test(nickname[1]) ? nickname : null;
       let parenthetical: RegExpExecArray | null = bracketed ?? named
         ?? DEFINITION_CLAUSE.exec(text.slice(windowStart, Math.min(text.length, windowStart + reach)));
       let worded = !bracketed && !named && parenthetical !== null;
-      let start = windowStart + (parenthetical?.index ?? 0);
+      let start = windowStart + (named ? nameEnd : 0) + (parenthetical?.index ?? 0);
       // Or written just before it, inside the same bracket: "(6/72, ci-après l’« arrêt
       // Continental Can », EU:C:1973:22)" — the ECLI is the citation, and the term precedes it.
       if (!parenthetical) {
@@ -3260,7 +3423,7 @@ export function detectCitationsAcrossFootnotes(footnoteTexts: readonly string[],
         if (!nearer && !UNDETECTED_INSTRUMENT_TERM.test(term) && !namesAnotherKindOfAct(term, citation)
             && !citedWithinAnotherInstrument(text, citation, segment.start)) {
           const key = worded ? definedKey(term) : term.trim().toLowerCase();
-          newEntries.push({ key, method: 'explicit_alias', order: order++, citation: registered });
+          newEntries.push({ key, method: 'explicit_alias', ...(named && nameEnd ? { needsPinpoint: true } : {}), order: order++, citation: registered });
           // "arrêt TeliaSonera" is then cited as "TeliaSonera, point 76", and "the judgment in
           // MOTOE" as "MOTOE": the name the term was built on answers to it too, as the drafter's
           // own, but a citation only where a pinpoint says so. Without that, "PNR" out of "arrêt
@@ -3281,7 +3444,8 @@ export function detectCitationsAcrossFootnotes(footnoteTexts: readonly string[],
       }
     }
 
-    const shorthand = resolveShortForms(text, segments, hardMatches, registry, declared, history, position + 1);
+    const ofOtherCases: Array<{ start: number; end: number }> = [];
+    const shorthand = resolveShortForms(text, segments, hardMatches, registry, declared, ofOtherCases, above, position + 1);
     // Registering the same key for the same authority again adds nothing — resolution
     // groups by `sameAuthority` and takes the latest entry within a group — but a document
     // citing one case in full fifty times used to push its whole variant set fifty times,
@@ -3308,6 +3472,7 @@ export function detectCitationsAcrossFootnotes(footnoteTexts: readonly string[],
         statedDate: statedDate ?? (inTheYearOf(ecli, earlier.statedDate) ? earlier.statedDate : undefined),
       };
       existing.order = Math.max(existing.order, entry.order);
+      if (!entry.needsPinpoint) delete existing.needsPinpoint;
     }
 
     // Back-references run after name resolution and before the unresolved scan, so that a
@@ -3321,9 +3486,14 @@ export function detectCitationsAcrossFootnotes(footnoteTexts: readonly string[],
     const identified = [...named, ...backReferences];
     history.push(establishedAuthorities(identified));
 
-    return [...identified, ...marked(unresolvedShortForms(text, segments, hardMatches, [...shorthand, ...backReferences]))]
-      .sort((a, b) => a.index - b.index);
+    const unresolved = marked(unresolvedShortForms(text, segments, hardMatches, [...shorthand, ...backReferences], ofOtherCases, above, position + 1));
+    // And the names nothing defines, which the scan before could not have seen here: an `Ibid.` in
+    // the next footnote can mean one of those as well.
+    history[position] = establishedAuthorities([...identified, ...unresolved]);
+    above.suggested.push(new Set(unresolved.filter((citation) => citation.candidates).map((citation) => citation.value.toLowerCase())));
+    return [...identified, ...unresolved].sort((a, b) => a.index - b.index);
   });
+  return { found, above };
 }
 
 /**
@@ -3412,15 +3582,19 @@ const INTRODUCED_AS: ReadonlyArray<readonly [CuriaDocumentType, RegExp]> = ([
   ['judgment', String.raw`(?<!\p{L})[Aa]rr[êe]ts?(?:\s+${COUR_DE_L_UNION})?${ITS_DATE}(?:${JOINT_PAR}|\s+)`],
 ] as const).map(([type, source]) => [type, new RegExp(`${source}["“‘«]?\\s*$`, 'u')] as const);
 
+/** A word of a person's name: "Wahl", "Ruiz-Jarabo", and "de la Tour" as one. */
+const PERSON = String.raw`\s+(?:(?:van|von|de|der|da|di|la)\s+)*\p{Lu}[\p{L}’'-]*`;
 /**
  * An Advocate General named before a case, and none of its documents: "as AG Wahl explained in Intel,
  * point 54" is his Opinion, "the Court followed AG Wahl in Intel, paragraph 138" the judgment. The
  * words do not say which, and the judgment opened for both. Now the two are offered. "Jacobs AG in
- * Bronner" only as it stands: with more words between, AG is as likely a company's.
+ * Bronner" only as it stands: with more words between, AG is as likely a company's. So it is before a
+ * comma or a bracket, "Siemens AG, Intel", but not in "AG Wahl, Intel, point 54".
  */
 const ADVOCATE_GENERAL_IN = new RegExp(
   String.raw`(?:(?:\b[Aa]dvocates?[\s-][Gg]eneral|\b[Tt]he\s+AG|\bAG(?=\s+\p{Lu}))(?:['’]s)?(?:\s+(?!in\b)[\p{L}’'-]+){0,5}|(?<=\p{Lu}[\p{L}’'-]+\s)AG)\s*,?${IN}["“‘«]?\s*$`
-  + String.raw`|(?<!\p{L})avocate?\s+g[ée]n[ée]rale?(?:\s+(?!(?:dans|sous|sur)(?!\p{L}))[\p{L}’'.-]+){0,6}\s*,?(?:${DANS_L_AFFAIRE}|\s+(?:dans|sous|sur)\s+)["“‘«]?\s*$`,
+  + String.raw`|(?<!\p{L})avocate?\s+g[ée]n[ée]rale?(?:\s+(?!(?:dans|sous|sur)(?!\p{L}))[\p{L}’'.-]+){0,6}\s*,?(?:${DANS_L_AFFAIRE}|\s+(?:dans|sous|sur)\s+)["“‘«]?\s*$`
+  + String.raw`|(?:\b[Aa]dvocate[\s-][Gg]eneral|\bAG|(?<!\p{L})avocate?\s+g[ée]n[ée]rale?(?:\s+MM?\.)?)(?:${PERSON}){1,4}\s*[,(]\s*["“‘«]?\s*$`,
   'u',
 );
 
@@ -3430,6 +3604,27 @@ function introducedAs(text: string, index: number, floor: number): { kind?: Curi
   const kind = INTRODUCED_AS.find(([, words]) => words.test(head))?.[0];
   return kind ? { kind } : { opinionOrJudgment: ADVOCATE_GENERAL_IN.test(head) };
 }
+
+/** A person's name and no word after it: "the Opinion of AG Wahl has been followed" cites nothing. */
+const SURNAME = String.raw`(?:${PERSON}){0,4}`;
+const ITS_AUTHOR = String.raw`(?:(?:Mr|Mrs|Ms)\.?\s+)?(?:[Aa]dvocate[\s-][Gg]eneral|AG)${SURNAME}`;
+const THE_OPINION = String.raw`(?:per\s+)?(?:(?:(?:the|his|her)\s+)?[Oo]pinions?(?:\s+of\s+(?:the\s+)?${ITS_AUTHOR})?|(?:the\s+)?${ITS_AUTHOR}(?:['’]s?)?\s+[Oo]pinions?|[Cc]onclusions\s+de\s+l['’]\s*avocate?\s+g[ée]n[ée]rale?(?:\s+MM?\.)?${SURNAME})${ITS_DATE}`;
+const OPINION_IN_BRACKETS = String.raw`[(\[]\s*(?:${THE_OPINION}|(?:per\s+)?${ITS_AUTHOR})\s*[)\]]`;
+/**
+ * An Opinion named straight after its case, which is where UK practice puts it: "Intel (n 5),
+ * Opinion of AG Wahl, para 54", "Intel (n 5) (AG Wahl)". The judgment was opened. An Advocate
+ * General alone counts only where the reference ends or gives its paragraph: "Unlike in Intel
+ * (n 5), AG Kokott, in her Opinion in Post Danmark II, …" speaks of another case.
+ */
+const OPINION_AFTER = new RegExp(
+  String.raw`^[\s,]*(?:${OPINION_IN_BRACKETS}|${THE_OPINION}(?=\s*(?:[.,;:)\]]|$)|${PASSAGE_NEXT})|(?:per\s+)?${ITS_AUTHOR}(?=\s*(?:[.;)\]]|$)|${PASSAGE_NEXT}))`,
+  'u',
+);
+/** Or behind the passage: "Intel (n 5), para 54 (AG Wahl)", "Intel (n 5), para 54, per AG Wahl", "Intel (n 5), para 54 of the Opinion". */
+const OPINION_AFTER_PASSAGE = new RegExp(
+  String.raw`^[\s,]*(?:at\s+)?(?:(?:${PINPOINT_KEYWORD}|\bparas?\b)\s*\d+${PINPOINT_RANGE}${PINPOINT_FOLLOWING}${PINPOINT_JOINER}|\[\d[\d\s,–—‑-]*\])\s*(?:,?\s*${OPINION_IN_BRACKETS}|(?:of\s+${THE_OPINION}|,?\s*per\s+(?:the\s+)?${ITS_AUTHOR})(?=\s*(?:[.,;:)\]]|$)))`,
+  'u',
+);
 
 /** The Opinion in each case that has one, and beside it what the document cites the case by. */
 function opinionOrJudgment(cited: readonly RegisteredCitation[], registry: readonly RegistryEntry[]): RegisteredCitation[] {
@@ -3450,8 +3645,7 @@ function documentInTheSameCase(citation: RegisteredCitation, kind: CuriaDocument
   if (citation.documentType === kind) return citation;
   const { caseNumber } = citation;
   if (!caseNumber) return undefined;
-  const cited = registry.filter((entry) => entry.citation.documentType === kind && entry.citation.caseNumber !== undefined
-    && caseIdentity(entry.citation.caseNumber) === caseIdentity(caseNumber)).at(-1);
+  const cited = registry.filter((entry) => entry.citation.documentType === kind && ofOneCase(entry.citation, citation)).at(-1);
   if (cited) return cited.citation;
   const celex = kind === 'order' ? undefined : celexForCase(caseNumber, { documentType: kind });
   if (!celex) return undefined;
@@ -3478,31 +3672,253 @@ const ARTICLE_OF_AN_INSTRUMENT = /^[\s,;:]*(?:at\s+)?(?:[Aa]rticles?|ARTICLES?|[
 /** Judgments, opinions and orders are numbered in paragraphs: a recital or an article is never theirs. */
 const onlyCourtDocuments = (citations: readonly { source: EuSource }[]) => citations.length > 0 && citations.every((citation) => citation.source === 'curia');
 
+/** A text as `shortFormPattern` compares it: in lower case, any hyphen for any hyphen. */
+const plain = (text: string) => text.toLowerCase().replace(/[‑–]/g, '-');
+
+/**
+ * Finds the texts with a name in them. What a name is used for is read closely, and of the thousands
+ * of paragraphs in a decision a handful have it.
+ */
+function finder(texts: readonly string[]): (name: string, before?: number) => string[] {
+  let searched: string[] | undefined;
+  return (name, before = texts.length) => {
+    searched ??= texts.map(plain);
+    const wanted = plain(name);
+    return texts.filter((_, at) => at < before && searched![at].includes(wanted));
+  };
+}
+
+/** What a footnote says of another by its number. See `CitationMatch.citedIn`. */
+const citedInFootnote = (footnote: number, footnoteNumber: number, agrees: boolean): { footnote: number; agrees: boolean; notAbove?: true } =>
+  ({ footnote, agrees, ...(footnote < footnoteNumber ? {} : { notAbove: true }) });
+
+/** What a document has said by the footnote being read. */
+type Above = {
+  history: readonly EstablishedAuthority[][];
+  footnotes: readonly string[];
+  /** The footnotes that have a name in them, up to a footnote's number. */
+  footnotesNaming: ReturnType<typeof finder>;
+  /** And the document's own paragraphs, where it can define one. See `AcrossFootnotesOptions`. */
+  proseNaming: ReturnType<typeof finder>;
+  /**
+   * False once a name has given the number of a footnote that does not cite its case, or does not
+   * have the name at all: see `numbersLeadToTheirNames`. The numbers are then another numbering's.
+   * A document converted from PDF counts its notes afresh, and one still being drafted has moved
+   * them. No number in the document then chooses between two cases of the same name, because the
+   * footnote it leads to can cite the other.
+   */
+  numbersHold: boolean;
+  /** Whether one has. See `detectCitationsAcrossFootnotes`. */
+  numberChose: boolean;
+  /** The names each footnote has that Ibid suggested a case for, or several. */
+  suggested: ReadonlySet<string>[];
+};
+
+/** A document, its author's reply or paper, and what a party writes: "Google, Response to the Statement of Objections". */
+const WRITTEN_DOCUMENT = String.raw`(?:${NAMED_DOCUMENT.source}|\b(?:responses?|comments|letters?|statements?|press\s+releases?|annual\s+reports?)\b)`;
+
+/** What stands before and after a name a document defines in brackets: "(hereafter DGs)", "(the ‘Guidance Paper’)". */
+const TERM_OPENS = /[([]\s*(?:(?:the|as|hereafter|hereinafter|henceforth|referred\s+to|ci-apr[èe]s)[\s,:]+)*["“”‘’'«]?\s*$/iu;
+const TERM_CLOSES = /^\s*["”’'»]?\s*[)\]]/u;
+/** And before and after an author's: "Bundeskartellamt, ‘Case summary: Facebook’". */
+const REFERENCE_OPENS = /(?:^[\s\p{Cc}]*|[.;]\s+|\b(?:see|also|voir)\s+|\bcf\.?\s+)$/iu;
+const WORK_NEXT = new RegExp(String.raw`^(?:\s*["“‘«]|(?:['’]s?\s+|\s*,\s*)(?:["“‘«]|(?:\p{L}+\s+){0,5}?${WRITTEN_DOCUMENT}))`, 'iu');
+
+/**
+ * Whether a text uses the name for a document or for its author: "Communication from the
+ * Commission, “Guidelines on the application of Article 102 …” (hereafter DGs)", "Bundeskartellamt,
+ * ‘Case summary: Facebook’". The author only where the name opens the reference, because "as the
+ * Court held in Intel, “not every exclusionary effect …”" is the judgment.
+ */
+function namingADocument(name: string): (text: string) => boolean {
+  const written = shortFormPattern(name);
+  return (text) => [...text.matchAll(written)].some(({ index, 0: term }) => {
+    const before = text.slice(0, index);
+    const after = text.slice(index + term.length);
+    return (TERM_CLOSES.test(after) && TERM_OPENS.test(before) && NAMED_DOCUMENT.test(before.slice(before.lastIndexOf(';') + 1)))
+      || (WORK_NEXT.test(after) && REFERENCE_OPENS.test(before));
+  });
+}
+
+/** What is in many a party's name and tells none apart: "and Others", a company's legal form, "European". */
+const COMMON_IN_NAMES = /^(?:v|vs|a|and|d|da|de|del|della|der|des|di|do|du|e|en|et|for|l|la|le|les|of|the|und|y|others|autres|european|communities|inc|corp|corporation|co|company|ltd|limited|plc|llc|lp|ag|sa|sas|se|spa|srl|sl|gmbh|kg|nv|bv|oy)$/;
+const nameWords = (name: string) => (name.toLowerCase().replace(/\b(?:comm['’]n|ec)\b/g, 'commission').match(/[\p{L}\d]+/gu) ?? []).filter((word) => !COMMON_IN_NAMES.test(word));
+/** The applicant and the defendant, where a case's name has them both, and of each case where joined cases keep theirs. */
+function partiesOf(caseName: string | undefined): Array<readonly [string, string]> {
+  const sides = (caseName ?? '').split(PARTY_SEPARATOR).flatMap((side) => side.split(FRENCH_PARTY_SEPARATOR));
+  return sides.slice(1).map((defendant, at) => [sides[at], defendant] as const);
+}
+
+/** Whether a party is written with a word of its name or its initials: "AGCM", the Autorità Garante della Concorrenza e del Mercato. */
+function isParty(written: string, party: string): boolean {
+  const words = nameWords(party);
+  const initials = words.map((word) => word[0]).join('');
+  return nameWords(written).some((word) => words.includes(word) || (word.length > 2 && word === initials));
+}
+
+/**
+ * Whether a case's name has every word of a shorter one: "Bronner" of Oscar Bronner v Mediaprint.
+ * Party by party where the shorter one has both: "Commission v Germany" is not Germany v Commission.
+ */
+function hasTheWordsOf(caseName: string | undefined, name: string): boolean {
+  const has = (whole: string, part: string) => nameWords(part).every((word) => isParty(word, whole));
+  const [both] = partiesOf(name);
+  if (!both) return nameWords(name).length > 0 && has(caseName ?? '', name);
+  return both.every((party) => nameWords(party).length > 0) && partiesOf(caseName).some((parties) => parties.every((party, at) => has(party, both[at])));
+}
+
+/** The rest of a party's name, between a word of it and the "v": "Commission v European Superleague", "Intel Corp. v AMD". */
+const PARTY_OPENS = /^(?:\p{Lu}[\p{L}\d.'’&-]*\s+)*$/u;
+const PARTY_CLOSES = /^(?:\s+(?:(?:and|et)\s+(?:[Oo]thers|[Aa]utres)|\p{Lu}[\p{L}\d.'’&-]*))*$/u;
+
+/** The other party where a name stands beside a "v", and which of the two the name is: the applicant is 0. */
+function partyBeside(text: string, start: number, end: number): { other: string; side: 0 | 1 } | undefined {
+  const from = Math.max(0, start - 80);
+  const nearby = text.slice(from, end + 80);
+  let nearest: { other: string; side: 0 | 1; away: number } | undefined;
+  for (const { index, 0: separator } of [...nearby.matchAll(PARTY_SEPARATORS), ...nearby.matchAll(FRENCH_PARTY_SEPARATORS)]) {
+    const opens = from + index;
+    const closes = opens + separator.length;
+    const away = closes <= start ? start - closes : opens - end;
+    if (away < 0 || (nearest && nearest.away <= away)) continue;
+    if (closes <= start && PARTY_OPENS.test(text.slice(closes, start))) {
+      const pieces = text.slice(from, opens).split(/[;:,(]/);
+      // "Football Association Premier League, Ltd v QC Leisure".
+      nearest = { other: pieces.slice(nameWords(pieces.at(-1)!).length ? -1 : -2).join(), side: 1, away };
+    } else if (opens >= end && PARTY_CLOSES.test(text.slice(end, opens))) {
+      nearest = { other: text.slice(closes, closes + 80).split(/[;,([]/)[0], side: 0, away };
+    }
+  }
+  return nearest;
+}
+
+/**
+ * Whether the name from `start` to `end` is a party's in a case other than this one: "Commission v
+ * Intel" and "Intel v AMD" are not Intel v Commission. Which side a party is on tells two cases
+ * apart as well as who the other one is. A case known by a single name is not told apart so.
+ */
+function inAnotherCase(text: string, start: number, end: number): (caseName: string | undefined) => boolean {
+  const beside = partyBeside(text, start, end);
+  const name = text.slice(start, end);
+  return (caseName) => {
+    const cases = partiesOf(caseName);
+    return beside !== undefined && cases.length > 0 && cases.every((parties) => {
+      const opposite = parties[1 - beside.side];
+      return !isParty(beside.other, opposite) || (isParty(name, opposite) && !isParty(name, parties[beside.side]));
+    });
+  };
+}
+
+/**
+ * Whether a text has the name as a party's in a case other than these: "United States v. Microsoft
+ * Corp., 253 F.3d 34", in a document that cites Microsoft v Commission. The other party tells them
+ * apart, so "Microsoft v Commission" in passing is no other case.
+ */
+function namingAnotherCase(name: string, authorities: readonly RegisteredCitation[]): (text: string) => boolean {
+  const written = shortFormPattern(name);
+  const own = authorities.map((authority) => (authority.caseName ?? '').replace(written, ' '));
+  return (text) => [...text.matchAll(written)].some(({ index, 0: term }) => {
+    const beside = partyBeside(text, index, index + term.length);
+    return beside !== undefined && !own.some((parties) => isParty(beside.other, parties));
+  });
+}
+
+/**
+ * What else a name is in this document, where it gives the number of a footnote that cites none of
+ * the cases it would be read as.
+ *
+ * The number is the drafter's word on what is meant, so the name alone no longer settles it.
+ * "Bundeskartellamt (n 5)" is the paper footnote 5 cites and not Meta Platforms v Bundeskartellamt,
+ * and "Intel (n 5), para 1000" the Commission's decision. A name that only the case has is still
+ * the case, with a number to correct. So is one with both parties in it, unless the footnote has
+ * it too: "Spain v Commission" is a hundred cases.
+ */
+function otherUseOf(name: string, authorities: readonly RegisteredCitation[], footnote: number, footnoteNumber: number, above: Above): 'document' | 'unclear' | undefined {
+  const named = footnote < footnoteNumber ? above.footnotes[footnote - 1] ?? '' : '';
+  const written = shortFormPattern(name);
+  if (PARTY_SEPARATOR.test(name) || FRENCH_PARTY_SEPARATOR.test(name)) return named.search(written) >= 0 ? 'unclear' : undefined;
+  const aDocument = namingADocument(name);
+  if (aDocument(named)) return 'document';
+  const anotherCase = namingAnotherCase(name, authorities);
+  return named.search(written) >= 0 || above.footnotesNaming(name, footnoteNumber - 1).some((text) => aDocument(text) || anotherCase(text))
+    || above.history.some((cited) => cited.some(({ citation }) => citation.source === 'commission' && (citation.caseName ?? '').search(written) >= 0))
+    ? 'unclear' : undefined;
+}
+
+/**
+ * Whether each footnote a document cites by its number stands above, and has the name that is
+ * written before the number.
+ *
+ * "Kim (n 22)", where footnote 22 speaks of no Kim, shows that the numbers have moved as well as a
+ * case does, and a reply cites thirty papers so for every case. A title shows nothing: "Guidance
+ * Paper (n 3)" is seldom the footnote's own words. In the documents this was measured on, every
+ * name is in its footnote where Word's own numbers stand, and one or more is not in each of the four
+ * whose notes a conversion had counted afresh.
+ */
+function numbersLeadToTheirNames(footnotes: readonly string[]): boolean {
+  return footnotes.every((text, position) => [...text.matchAll(NUMBERED_NAME)].every((match) => {
+    const name = tidyCaseName(match[1]);
+    const footnote = Number(match[2] ?? match[3] ?? match[4]);
+    if (footnote < 1 || !looksLikeCaseName(name) || NAMED_DOCUMENT.test(name)) return true;
+    if (footnote > position) return false;
+    const telling = nameWords(name).filter((word) => word.length > 2 && !GENERIC_PARTY_NAMES.has(word));
+    const there = nameWords(footnotes[footnote - 1]);
+    return !telling.length || telling.some((word) => there.includes(word));
+  }));
+}
+
+/**
+ * The cases this footnote cites back by a name and a number that bear each other out: "Bronner
+ * (n 5)" where footnote 5 cites Oscar Bronner v Mediaprint. A surname is no beginning of the case's
+ * name, so it is not among the short forms Ibid derives, and it holds for this footnote alone. The
+ * other cases above of that name come with it, for the number to choose between.
+ */
+function namesTheNumberBearsOut(text: string, registry: readonly RegistryEntry[], above: Above, footnoteNumber: number): RegistryEntry[] {
+  return [...text.matchAll(NUMBERED_NAME)].flatMap((match) => {
+    const name = tidyCaseName(match[1]).replace(/[’']$/, '');
+    const key = name.toLowerCase();
+    const footnote = Number(match[2] ?? match[3] ?? match[4]);
+    if (footnote >= footnoteNumber || !looksLikeCaseName(name) || NAMED_DOCUMENT.test(name)) return [];
+    const ofThatName = (cited: readonly EstablishedAuthority[]) => citedThere(cited)
+      .filter(({ citation, open }) => !open && citation.source === 'curia' && hasTheWordsOf(citation.caseName, name));
+    const unknown = ofThatName(above.history[footnote - 1] ?? [])
+      .some(({ citation }) => !registry.some((entry) => entry.key === key && sameAuthority(entry.citation, citation)));
+    if (!unknown || namingADocument(name)(above.footnotes[footnote - 1])) return [];
+    return above.history.flatMap(ofThatName).map(({ citation }) => ({ key, method: 'numbered_footnote' as const, order: -1, citation }));
+  });
+}
+
 function resolveShortForms(
   text: string,
   segments: Array<{ start: number; end: number }>,
   hardMatches: CitationMatch[],
   registry: RegistryEntry[],
   declared: Array<{ start: number; end: number }>,
-  history: readonly EstablishedAuthority[][] = [],
-  footnoteNumber = Number.POSITIVE_INFINITY,
+  /** Filled with the names that are a party's in a case nothing here identifies. */
+  ofOtherCases: Array<{ start: number; end: number }>,
+  above: Above,
+  footnoteNumber: number,
 ): CitationMatch[] {
   // A Commission case's name belongs to it, not to whatever else carries the name: in
   // "Case AT.37990 – Intel, recital 916" the name is the decision's, and read as a short form
   // it was the Court's Intel judgment, resolved and opened at a paragraph 916 it does not have.
+  // Without the dash it is the decision's as well, "Case COMP/C-3/39.391 EFIM, paragraph 16",
+  // unless it is "EFIM v Commission", which is the Court's.
   const commissionNames = hardMatches.flatMap((citation) => {
-    if (citation.source !== 'commission' || !citation.caseName) return [];
+    if (citation.source !== 'commission') return [];
     const after = citation.index + citation.value.length;
-    const start = text.indexOf(citation.caseName, after);
-    return start !== -1 && start - after <= COMMISSION_NAME_WINDOW ? [{ start: citation.index, end: start + citation.caseName.length }] : [];
+    const start = citation.caseName ? text.indexOf(citation.caseName, after) : -1;
+    if (start !== -1 && start - after <= COMMISSION_NAME_WINDOW) return [{ start: citation.index, end: start + citation.caseName!.length }];
+    const [behind, name] = NAME_BEHIND.exec(text.slice(after, after + COMMISSION_NAME_WINDOW)) ?? [];
+    return behind && !partyBeside(text, after + behind.length - name.length, after + behind.length) ? [{ start: citation.index, end: after + behind.length }] : [];
   });
   // And a court citation's own name belongs to it: in "Opinion of Advocate General Rantos, Case
   // C‑377/20 Servizio Elettrico Nationale, paragraphs 70 and 71" the name was read a second time as
   // the judgment cited two footnotes earlier, and opened that at the Opinion's points. Only for
   // another document of the same case or of the other court, which an appeal shares its name with:
   // "Case 86/76 Hoffmann-La Roche, paragraph 71" has the wrong number, and its name is what is right.
-  const isItsOwnName = (index: number, length: number, authority: RegisteredCitation) => hardMatches.some((citation) => {
-    if (citation.source !== 'curia' || !citation.caseName || authority.source !== 'curia') return false;
+  const isItsOwnName = (index: number, length: number, authority: RegisteredCitation, isOneCitationWith: (citation: CitationMatch) => boolean) => hardMatches.some((citation) => {
+    if (citation.source !== 'curia' || !citation.caseName || authority.source !== 'curia' || !isOneCitationWith(citation)) return false;
     const end = citation.index + citation.value.length;
     const named = [text.lastIndexOf(citation.caseName, citation.index), text.indexOf(citation.caseName, end)]
       .some((at) => at >= 0 && at > citation.index - 240 && at < end + 160 && index >= at && index + length <= at + citation.caseName!.length);
@@ -3510,13 +3926,28 @@ function resolveShortForms(
     const other = toRegistered(citation);
     return courtOf(other) !== courtOf(authority) || !other.caseNumber || !authority.caseNumber || caseDigits([other.caseNumber]).has([...caseDigits([authority.caseNumber])][0]);
   });
+  // Nor is a name between a case's number and its own ECLI another case's: "C-240/22 P, Kommission
+  // gegen Intel, ECLI:EU:C:2024:915" opened the judgment in C-413/14 P as well, which that document
+  // calls Intel. With a passage or a footnote's number of its own it is a reference to that one,
+  // except straight behind the number.
+  const isBesideItsNumber = (index: number, end: number, authority: RegisteredCitation, citedForItself: boolean) => hardMatches.some((citation) => {
+    if (citation.source !== 'curia' || !citation.ecli || !citation.caseNumber || end > citation.index || !/^(?:ECLI:)?EU:/i.test(citation.value)) return false;
+    const [digits] = caseDigits([citation.caseNumber]);
+    const number = digits ? text.lastIndexOf(digits, citation.index) : -1;
+    return number >= Math.max(segmentAt(segments, citation.index).start, citation.index - 240) && number < index && !ofOneCase(toRegistered(citation), authority)
+      && !hardMatches.some((other) => other.index > number && other.index < citation.index)
+      && (!citedForItself || /^(?:[^\p{Ll}]|and|et)*$/u.test(text.slice(number, index)));
+  });
   const isSpokenFor = (index: number, length: number) =>
     hardMatches.some((citation) => index < citation.index + citation.value.length && citation.index < index + length)
     || declared.some((range) => index < range.end && range.start < index + length)
     || commissionNames.some((range) => index < range.end && range.start < index + length);
 
+  const names = [...registry, ...namesTheNumberBearsOut(text, registry, above, footnoteNumber)];
+  const searched = plain(text);
   const candidateSpans: ShortFormSpan[] = [];
-  for (const key of new Set(registry.map((entry) => entry.key))) {
+  for (const key of new Set(names.map((entry) => entry.key))) {
+    if (!searched.includes(plain(key))) continue;
     for (const match of text.matchAll(shortFormPattern(key))) {
       const index = match.index ?? 0;
       if (isSpokenFor(index, match[0].length)) continue;
@@ -3527,25 +3958,39 @@ function resolveShortForms(
   const resolved: CitationMatch[] = [];
   for (const span of withoutOverlaps(candidateSpans)) {
     const segment = segmentAt(segments, span.index);
-    const entries = registry.filter((entry) => entry.key === span.key);
     const spanEnd = span.index + span.value.length;
+    const another = inAnotherCase(text, span.index, spanEnd);
+    const entries = names.filter((entry) => entry.key === span.key && !another(entry.citation.caseName));
+    if (!entries.length) { ofOtherCases.push({ start: span.index, end: spanEnd }); continue; }
     const adjacent = hasAdjacentPinpoint(text, spanEnd, segment.end);
-    const explicit = entries.filter((entry) => entry.method === 'explicit_alias'
-      && (!entry.needsPinpoint || adjacent || citedElsewhere(text, spanEnd, segment.end)));
+    const cited = citedElsewhere(text, span.index, spanEnd, segment.end);
+    const explicit = entries.filter((entry) => entry.method === 'explicit_alias' && (!entry.needsPinpoint || adjacent || cited));
 
     // An inferred short form has to be carrying a pinpoint to count as a citation;
     // a declared one is the drafter's own statement and needs no corroboration, and nor does
     // a name the text itself says was cited before ("Intel v Commission, cited in footnote 2").
-    const cited = citedElsewhere(text, spanEnd, segment.end);
     if (!explicit.length && !cited && !adjacent) continue;
+
+    // The footnote the text says it was cited in: "Intel v Commission, cited in footnote 2",
+    // "Intel (n 2)". Above this one, or it is no footnote the drafter can have meant.
+    const note = cited?.footnote;
+    const thatFootnote = (note === undefined || note < 1 || note >= footnoteNumber ? [] : above.history[note - 1] ?? [])
+      .map((there) => ({ ...there, citation: enrichFromRegistry(there.citation, registry) }));
+    const thatFootnoteCites = thatFootnote.filter((there) => !there.open).map((there) => there.citation);
+    const inThatFootnote = (citation: RegisteredCitation) => thatFootnoteCites.some((there) => sameAuthority(there, citation));
+    // A name with a footnote's number is a reference of its own, "Case C-240/22 P, Commission v Intel,
+    // EU:C:2024:915, para 181; Intel (n 1), para 54", unless it stands beside the other's identifier.
+    const isOneCitationWith = (citation: CitationMatch) => note === undefined || BESIDE_AN_IDENTIFIER.test(citation.index < span.index
+      ? text.slice(citation.index + citation.value.length, span.index) : text.slice(spanEnd + (cited?.length ?? 0), citation.index));
 
     // A declared short form is the drafter stating, in the document, what the term means
     // from that point on, so the nearest preceding declaration simply wins — a document
     // that redefines a term has not created an ambiguity, it has replaced one meaning
-    // with another. Only *inferred* variants can be genuinely ambiguous.
-    const applicable = explicit.length
-      ? [explicit.reduce((best, entry) => (entry.order > best.order ? entry : best))]
-      : entries;
+    // with another. Only *inferred* variants can be genuinely ambiguous. Unless the footnote
+    // it names cites another case of that name: the declaration and the number then disagree.
+    const latest = explicit.length ? explicit.reduce((best, entry) => (entry.order > best.order ? entry : best)) : undefined;
+    const contested = latest && !inThatFootnote(latest.citation) ? entries.filter((entry) => inThatFootnote(entry.citation)) : [];
+    const applicable = latest ? [latest, ...contested] : entries;
 
     const authorities: Array<{ citation: RegisteredCitation; method: RegistryEntry['method'] }> = [];
     for (const entry of applicable) {
@@ -3558,6 +4003,11 @@ function resolveShortForms(
     // declared against the footnote that has the ECLI, while the case number came from a
     // different footnote entirely.
     for (const authority of authorities) authority.citation = enrichFromRegistry(authority.citation, registry);
+
+    // Where that footnote is a question itself, "AG Wahl in Intel (n 1)", its number is right and
+    // settles nothing, whatever else it cites.
+    const isAskedThere = thatFootnote.some((there) => there.open && authorities.some(({ citation }) => !inThatFootnote(citation)
+      && (sameAuthority(there.citation, citation) || ofOneCase(there.citation, citation))));
 
     // "Intel, recital 920": the name is a judgment's in this document, and a judgment has no
     // recitals, so the name cannot mean it here. Reported as unresolved, never as the judgment.
@@ -3578,10 +4028,30 @@ function resolveShortForms(
     }
 
     // "my opinion in L’Oréal and Others, point 54": the name is the judgment's in this document,
-    // and the words before it say another document of the case is meant. See `INTRODUCED_AS`.
-    const introduced = onlyCourtDocuments(authorities.map((authority) => authority.citation)) ? introducedAs(text, span.index, segment.start) : {};
+    // and the words before it say another document of the case is meant. See `INTRODUCED_AS`. Or
+    // the words after it do. See `OPINION_AFTER`.
+    const isACourts = onlyCourtDocuments(authorities.map((authority) => authority.citation));
+    const tail = text.slice(spanEnd + (cited?.length ?? 0), segment.end);
+    const opinionAfter = isACourts ? OPINION_AFTER.exec(tail)?.[0].length ?? (OPINION_AFTER_PASSAGE.test(tail) ? 0 : undefined) : undefined;
+    const introduced = !isACourts ? {} : opinionAfter !== undefined ? { kind: 'opinion' as const, opinionOrJudgment: false } : introducedAs(text, span.index, segment.start);
     const kindNamed = introduced.kind;
-    const asCited = new Map(authorities.map((authority) => [authority, authority.citation] as const));
+
+    // "Bundeskartellamt (n 5)": a name read off a case's parties, and a footnote that has it for
+    // something else. A name the drafter declared stands, and so does one the words before call a
+    // judgment's or an Opinion's.
+    if (note !== undefined && !kindNamed && !introduced.opinionOrJudgment && !explicit.some((entry) => !entry.needsPinpoint)
+        && !isAskedThere && !authorities.some((authority) => inThatFootnote(authority.citation))) {
+      const use = otherUseOf(span.value, authorities.map((authority) => authority.citation), note, footnoteNumber, above);
+      if (use === 'document') continue;
+      if (use) {
+        const parsed = pinpointForShortForm(text, span.index, spanEnd + (cited?.length ?? 0), segment, false, true);
+        resolved.push({
+          label: 'Unconfirmed short-form citation', value: span.value, index: span.index, source: 'curia',
+          status: 'unresolved_not_found', citedIn: citedInFootnote(note, footnoteNumber, false), locator: parsed?.locator, pinpoint: parsed?.pinpoint,
+        });
+        continue;
+      }
+    }
     const notSaidWhich = (otherDocument: CuriaDocumentType) => {
       const parsed = pinpointForShortForm(text, span.index, spanEnd + (cited?.length ?? 0), segment, false);
       resolved.push({
@@ -3593,19 +4063,20 @@ function resolveShortForms(
       const [{ method }] = authorities;
       const both = opinionOrJudgment(authorities.map((authority) => authority.citation), registry).map((citation) => ({ citation, method }));
       if (!both.length) { notSaidWhich('opinion'); continue; }
-      for (const authority of both) asCited.set(authority, authority.citation);
       authorities.splice(0, authorities.length, ...both);
     }
     if (kindNamed) {
       const ofThatKind = authorities.filter((authority) => authority.citation.documentType === kindNamed);
-      if (!ofThatKind.length) {
-        for (const authority of authorities) {
-          const meant = documentInTheSameCase(authority.citation, kindNamed, registry);
-          if (meant && !ofThatKind.some((other) => sameAuthority(other.citation, meant))) { authority.citation = meant; ofThatKind.push(authority); }
-        }
+      // "Opinion of Advocate General Medina in Intel (n 3)" is in the case footnote 3 cites, where the
+      // only Opinion the document cites under that name is in another.
+      const inItsCase = ({ citation }: { citation: RegisteredCitation }) => thatFootnote.some((there) => ofOneCase(there.citation, citation));
+      const without = !ofThatKind.length ? authorities : ofThatKind.some(inItsCase) ? [] : authorities.filter(inItsCase);
+      for (const authority of without) {
+        const other = documentInTheSameCase(authority.citation, kindNamed, registry);
+        if (other && !ofThatKind.some((known) => sameAuthority(known.citation, other))) { authority.citation = other; ofThatKind.push(authority); }
       }
       if (!ofThatKind.length) {
-        if (hardMatches.some((citation) => citation.documentType === kindNamed && authorities.some((authority) => isItsOwnName(span.index, span.value.length, authority.citation)))) continue;
+        if (hardMatches.some((citation) => citation.documentType === kindNamed && authorities.some((authority) => isItsOwnName(span.index, span.value.length, authority.citation, isOneCitationWith)))) continue;
         notSaidWhich(kindNamed);
         continue;
       }
@@ -3617,35 +4088,50 @@ function resolveShortForms(
     // C-550/07 P, Akzo Nobel … v Commission") — that is one citation, not two, so the
     // short form is dropped when a hard match in the same footnote already names the
     // same authority.
-    if (authorities.some((authority) => hardMatches.some((citation) => sameAuthority(toRegistered(citation), authority.citation)))) continue;
-    if (authorities.length && authorities.every((authority) => isItsOwnName(span.index, span.value.length, authority.citation))) continue;
+    if (authorities.some((authority) => hardMatches.some((citation) => sameAuthority(toRegistered(citation), authority.citation) && isOneCitationWith(citation)))) continue;
+    if (authorities.length && authorities.every((authority) => isItsOwnName(span.index, span.value.length, authority.citation, isOneCitationWith)
+      || isBesideItsNumber(span.index, spanEnd, authority.citation, adjacent || Boolean(cited)))) continue;
 
     const actsOnly = authorities.every((authority) => authority.citation.source === 'eur-lex');
-    const parsed = pinpointForShortForm(text, span.index, spanEnd + (cited?.length ?? 0), segment, actsOnly);
+    const parsed = pinpointForShortForm(text, span.index, spanEnd + (cited?.length ?? 0) + (opinionAfter ?? 0), segment, actsOnly, note !== undefined);
     // "Intel v Commission, cited in footnote 2" where the document cites two Intels: the
     // footnote named is what the drafter used to say which, so it settles it — provided
-    // that footnote is above this one and cites exactly one of them.
-    const note = cited?.footnote;
-    // Of the case's document it cites: "Opinion of Advocate General Wahl in Intel, cited in footnote
-    // 2" can point at the footnote that cites the judgment.
-    const citedInNote = (authority: (typeof authorities)[number]) => note !== undefined && note >= 1 && note < footnoteNumber
-      && (history[note - 1] ?? []).some((established) => [authority.citation, asCited.get(authority)!].some((citation) => sameAuthority(established.citation, citation)));
-    const inNote = authorities.length > 1 ? authorities.filter(citedInNote) : [];
-    if (authorities.length === 1 || inNote.length === 1) {
-      const [authority] = authorities.length === 1 ? authorities : inNote;
-      const citedIn = note === undefined ? undefined : { footnote: note, agrees: citedInNote(authority) };
+    // that footnote is above this one and cites exactly one of them, that the document's
+    // numbers lead where they say, and that the name was not declared for the other. Where it
+    // cites some of them, those are what is asked about.
+    // Which document of a case it is, the words before the name can say, and the footnote is then
+    // the case's: "Opinion of Advocate General Wahl in Intel (n 2)" points as well at the footnote
+    // that cites the judgment. So it is in "AG Wahl in Intel (n 2)", which was read as the judgment
+    // for it. The number says which case, and that the Opinion is meant only where the footnote
+    // cites the Opinion and not the judgment.
+    const cites = (fits: (there: RegisteredCitation, citation: RegisteredCitation) => boolean) => authorities.filter(({ citation }) => thatFootnoteCites.some((there) => fits(there, citation)));
+    const exactly = cites(sameAuthority);
+    const inNote = introduced.opinionOrJudgment ? cites((there, citation) => sameAuthority(there, citation) || (there.documentType !== 'opinion' && ofOneCase(there, citation)))
+      : kindNamed && !exactly.length ? cites(ofOneCase) : exactly;
+    const narrows = !isAskedThere && inNote.length > 0 && inNote.length < authorities.length;
+    const definedForAnother = contested.some((entry) => !introduced.opinionOrJudgment || !ofOneCase(entry.citation, latest!.citation));
+    const settled = narrows && above.numbersHold && !definedForAnother;
+    const meant = settled ? inNote : authorities;
+    const unread = !parsed && UNREAD_PINPOINT.test(text.slice(spanEnd + (cited?.length ?? 0) + (opinionAfter ?? 0), segment.end));
+    const doubt = !narrows || settled ? undefined : definedForAnother ? 'definition' as const : 'numbers' as const;
+    const citedIn = note === undefined ? undefined
+      : { ...citedInFootnote(note, footnoteNumber, inNote.length > 0 || isAskedThere), ...(doubt ? { doubt } : {}), ...(unread ? { unreadPinpoint: true as const } : {}) };
+    if (citedIn && !citedIn.agrees) above.numbersHold = false;
+    if (settled) above.numberChose = true;
+    if (meant.length === 1) {
+      const [authority] = meant;
       const { statedDate: _asRegistered, ...known } = authority.citation;
       resolved.push({
         ...known, ...(kindNamed ? { documentTypeStated: true } : {}),
         ...optionalStatedDate(statedDateDirectlyBefore(text, span.index, segment.start) ?? lastDateGiven(authority.citation, registry)),
         value: span.value, index: span.index, status: 'resolved',
-        resolutionMethod: authorities.length === 1 ? authority.method : 'numbered_footnote',
+        resolutionMethod: settled ? 'numbered_footnote' : authority.method,
         locator: parsed?.locator, pinpoint: parsed?.pinpoint, ...(citedIn ? { citedIn } : {}),
       });
     } else {
       resolved.push({
-        ...ambiguous(span, authorities.map((authority) => authority.citation), parsed, statedDateDirectlyBefore(text, span.index, segment.start)),
-        ...(introduced.opinionOrJudgment ? { otherDocument: 'opinion' } : {}),
+        ...ambiguous(span, meant.map((authority) => authority.citation), parsed, statedDateDirectlyBefore(text, span.index, segment.start)),
+        ...(introduced.opinionOrJudgment ? { otherDocument: 'opinion' } : {}), ...(citedIn ? { citedIn } : {}),
       });
     }
   }
@@ -3668,12 +4154,18 @@ function ambiguous(span: ShortFormSpan, candidates: RegisteredCitation[], parsed
  * Only `resolved` citations holding a real identifier count. An ambiguous span, a
  * frequent-case suggestion, or a name the document never defined must never become
  * the target of an `Ibid.`, because the back-reference would then inherit a guess and
- * present it one step further from the doubt that produced it.
+ * present it one step further from the doubt that produced it. They are listed as `open`
+ * all the same, because they can be what is meant: passed over, they had an `Ibid.` straight
+ * behind one read as whatever was cited before it.
  *
  * An authority cited twice keeps its *latest* position and pinpoint: `Ibid.` means the
  * most recent mention, so that is the one it should find.
  */
-type EstablishedAuthority = { citation: RegisteredCitation; locator?: CitationLocator; pinpoint?: Pinpoint; parenthetical?: true };
+type EstablishedAuthority = {
+  citation: RegisteredCitation; locator?: CitationLocator; pinpoint?: Pinpoint; parenthetical?: true;
+  /** What a citation the reviewer has yet to settle can mean, or no identifier where nothing says. It settles nothing. */
+  open?: true;
+};
 
 const CITING_BRACKET = new RegExp(CITING_BRACKET_SOURCE, 'giu');
 
@@ -3696,7 +4188,14 @@ const citedThere = (authorities: readonly EstablishedAuthority[]) => authorities
 function establishedAuthorities(matches: readonly CitationMatch[], before = Number.POSITIVE_INFINITY): EstablishedAuthority[] {
   const established: EstablishedAuthority[] = [];
   for (const citation of [...matches].sort((a, b) => a.index - b.index)) {
-    if (citation.index >= before || citation.status !== 'resolved') continue;
+    if (citation.index >= before) continue;
+    if (citation.status !== 'resolved') {
+      const candidates = citation.status === 'unresolved_ambiguous' ? citation.candidates ?? [] : [];
+      for (const possible of candidates.length ? candidates : [toRegistered(citation)]) {
+        if (!established.some((authority) => sameAuthority(authority.citation, possible))) established.push({ citation: possible, open: true, ...(citation.parenthetical ? { parenthetical: true } : {}) });
+      }
+      continue;
+    }
     const registered = toRegistered(citation);
     if (!registered.ecli && !registered.celex && !registered.caseNumber) continue;
 
@@ -3803,7 +4302,9 @@ function resolveBackReferences(
     // "Ibid., recital 5" after a judgment: a judgment has no recitals, so the reference cannot
     // be to it, and it is left unresolved rather than opened at the judgment's paragraph 5.
     const kind = pinpointKind(text, index + value.length, limit);
-    if (kind && onlyCourtDocuments(source.map((authority) => authority.citation))) {
+    const known = source.filter(({ citation }) => citation.ecli ?? citation.celex ?? citation.caseNumber);
+    const settled = source.some((authority) => !authority.open) && !namesADocument;
+    if (kind && onlyCourtDocuments(known.map((authority) => authority.citation))) {
       found.push({
         label: 'Unresolved back-reference', value, index, source: 'curia',
         status: 'unresolved_not_found', backReference, pinpointMismatch: kind,
@@ -3811,7 +4312,7 @@ function resolveBackReferences(
       });
       continue;
     }
-    if (source.length === 1 && !namesADocument) {
+    if (source.length === 1 && settled) {
       const [authority] = source;
       const ownDate = authority.citation.source === 'curia' ? statedDateDirectlyBefore(text, index, segment.start) : undefined;
       found.push({
@@ -3827,9 +4328,9 @@ function resolveBackReferences(
         locator: parsed ? parsed.locator : unread ? undefined : authority.locator,
         pinpoint: parsed ? parsed.pinpoint : unread ? undefined : authority.pinpoint,
       });
-    } else if (source.length > 1 && !namesADocument) {
+    } else if (source.length > 1 && settled) {
       found.push({
-        ...ambiguous({ index, value, key: value.toLowerCase() }, [...source].reverse().map((authority) => authority.citation), parsed),
+        ...ambiguous({ index, value, key: value.toLowerCase() }, known.reverse().map((authority) => authority.citation), parsed),
         label: 'Unconfirmed back-reference', backReference,
       });
     } else {
@@ -3889,6 +4390,9 @@ const OWN_RECITALS = /^[\s,;:]*at\s+(?:recitals?|consid[ée]rants?)\b/i;
 const SENTENCE_OPENER = /^(?:However|Moreover|Furthermore|Further|See|Cf|Also|Thus|Therefore|Accordingly|Similarly|Indeed|Nevertheless|Nonetheless|Consequently|Finally|First|Second|Third|In|On|At|For|By|As|The|This|That|These|Those|It|Its|Such|Here|There|Where|When|While|Although|Since|Because|If|Under)$/;
 const DECIMAL_PINPOINT = new RegExp(String.raw`^[\s,;:]*(?:\([^)]*\)[\s,;:]*)?(?:at\s+)?${PINPOINT_KEYWORD}\s*\d+\.\d`, 'iu');
 
+/** The rest of a document's title, in front of its last words: "Call for Evidence", "Guidelines on Vertical Restraints". */
+const TITLE_BEFORE = new RegExp(String.raw`(?:${NAMED_DOCUMENT.source}|\bcalls?\b)\s+(?:on|for|about|to|of|concerning|regarding)\s+(?:the\s+)?$`, 'i');
+
 function readsAsDocumentReference(text: string, index: number, value: string): boolean {
   return DEFINITE_ARTICLE_BEFORE.test(text.slice(0, index)) || DOCUMENT_NOUN.test(value);
 }
@@ -3898,28 +4402,52 @@ function unresolvedShortForms(
   segments: Array<{ start: number; end: number }>,
   hardMatches: CitationMatch[],
   resolved: CitationMatch[],
+  ofOtherCases: ReadonlyArray<{ start: number; end: number }>,
+  above: Above,
+  footnoteNumber: number,
 ): CitationMatch[] {
   const found: CitationMatch[] = [];
   const identified = [...hardMatches, ...resolved];
 
   for (const segment of segments) {
-    if (identified.some((citation) => citation.index >= segment.start && citation.index < segment.end)) continue;
+    const inSegment = identified.filter((citation) => citation.index >= segment.start && citation.index < segment.end);
 
     for (const match of text.slice(segment.start, segment.end).matchAll(SHORT_FORM_SPAN)) {
       const index = segment.start + (match.index ?? 0);
       const value = tidyCaseName(match[1]);
+      const after = index + match[1].length;
+      // A footnote's number makes the name a reference of its own, whatever else the segment cites,
+      // and so does the other party in "Intel, para 138 and Commission v Intel, para 181".
+      const cited = citedElsewhere(text, index, after, segment.end);
+      const footnote = cited?.footnote;
+      const end = after + (cited?.length ?? 0);
+      // "Protocol n 2, para 4", "Question n 2": with nothing between them the number is the document's
+      // own. And "‘Competition Policy in a Globalized Economy’ (n 5)" ends a title.
+      if (footnote !== undefined && (/^\s+n/i.test(text.slice(after, end)) || /[’']$/.test(value))) continue;
+      const ofAnotherCase = ofOtherCases.some((name) => index < name.end && name.start < after);
+      if (footnote === undefined && !ofAnotherCase ? inSegment.length : inSegment.some((citation) => (citation.index < end && index < citation.index + citation.value.length)
+        || (citation.caseName && (citation.caseName.includes(value) || value.includes(citation.caseName))))) continue;
       if (!looksLikeCaseName(value)) continue;
       if (readsAsDocumentReference(text, index, value)) continue;
+      if (footnote !== undefined && (NAMED_DOCUMENT.test(value) || TITLE_BEFORE.test(text.slice(Math.max(segment.start, index - 60), index))
+        || [...above.proseNaming(value), ...above.footnotesNaming(value, footnoteNumber)].some(namingADocument(value)))) continue;
       if (SENTENCE_OPENER.test(value)) continue;
-      const after = index + match[1].length;
-      if (OWN_RECITALS.test(text.slice(after, segment.end)) || /\.\s+\p{Lu}/u.test(value) || DECIMAL_PINPOINT.test(text.slice(after, segment.end))) continue;
+      if (OWN_RECITALS.test(text.slice(after, segment.end)) || /(?<!\bvs?)\.\s+\p{Lu}/u.test(value) || DECIMAL_PINPOINT.test(text.slice(after, segment.end))) continue;
 
       const span: ShortFormSpan = { index, value, key: value.toLowerCase() };
-      const parsed = parsePinpoint(text, index + match[1].length, segment.end);
+      const parsed = footnote === undefined ? parsePinpoint(text, after, segment.end) : pinpointForShortForm(text, index, end, segment, false, true);
+      // Papers are cited back by name and number too, and by page. "Bronner (n 44)" with no
+      // paragraph is a gap where a case cited above has the name, and otherwise says nothing.
+      if (footnote !== undefined && !parsed && !above.history.some((cited) => cited.some(({ citation, open }) => !open && citation.source === 'curia' && hasTheWordsOf(citation.caseName, value)))) continue;
+      // "Van Gend en Loos (n 5)", where footnote 5 has no more than the name and got a suggestion too.
+      const suggestedThere = footnote !== undefined && above.suggested[footnote - 1]?.has(value.toLowerCase()) === true;
+      const citedIn = footnote === undefined ? {} : { citedIn: citedInFootnote(footnote, footnoteNumber, suggestedThere) };
       // "Opinion of Advocate General Wahl in Intel, point 5" proposes the Opinion, never the judgment.
       const introduced = introducedAs(text, index, segment.start);
       const kindNamed = introduced.kind;
-      const known = frequentCasesFor(value).map(frequentCaseAsCitation);
+      // Where the footnote it names has the name, that footnote says what it is, and not Ibid's list.
+      const saidThere = footnote !== undefined && footnote < footnoteNumber && !suggestedThere && (above.footnotes[footnote - 1] ?? '').search(shortFormPattern(value)) >= 0;
+      const known = saidThere ? [] : frequentCasesFor(value).map(frequentCaseAsCitation);
       const frequent = kindNamed ? known.flatMap((entry) => documentInTheSameCase(entry, kindNamed, []) ?? [])
         : introduced.opinionOrJudgment ? opinionOrJudgment(known, []) : known;
       const otherDocument = known.length ? kindNamed ?? (introduced.opinionOrJudgment ? 'opinion' : undefined) : undefined;
@@ -3933,15 +4461,15 @@ function unresolvedShortForms(
         found.push({
           label: 'Suggested from known cases', value, index, source: 'curia',
           status: 'unconfirmed_suggestion', resolutionMethod: 'fallback_table',
-          candidates: [toCandidate(frequent[0])],
+          candidates: [toCandidate(frequent[0])], ...citedIn,
           locator: parsed?.locator, pinpoint: parsed?.pinpoint,
         });
       } else if (frequent.length > 1) {
-        found.push({ ...ambiguous(span, frequent, parsed), ...(introduced.opinionOrJudgment ? { otherDocument } : {}) });
+        found.push({ ...ambiguous(span, frequent, parsed), ...(introduced.opinionOrJudgment ? { otherDocument } : {}), ...citedIn });
       } else {
         found.push({
           label: 'Unconfirmed short-form citation', value, index, source: 'curia',
-          status: 'unresolved_not_found', ...(otherDocument ? { otherDocument } : {}),
+          status: 'unresolved_not_found', ...(otherDocument ? { otherDocument } : {}), ...citedIn,
           locator: parsed?.locator, pinpoint: parsed?.pinpoint,
         });
       }
@@ -4014,7 +4542,7 @@ export function reresolveBackReferences<T extends CitationMatch>(footnoteMatches
         : establishedAuthorities(result[target - 1] ?? []));
       // Still more than one authority to choose between, or still none: unchanged. This
       // pass settles references whose referent became unambiguous, and nothing else.
-      if (source.length !== 1) continue;
+      if (source.length !== 1 || source[0].open) continue;
 
       const [authority] = source;
       // Whether this reference stated a pinpoint of its own is one question, not two: a

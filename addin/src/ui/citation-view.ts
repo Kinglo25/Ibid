@@ -217,14 +217,16 @@ const opinionOrJudgment = (citation: CitationContext) => citation.otherDocument 
  * not the judgment chosen for "Intel", nor is "Opinion of Advocate General Wahl in Intel": a
  * choice carries only between uses of the name that mean the same kind of document. One order of
  * a case says nothing of the next, and "AG Wahl in Intel" is his Opinion in one footnote and the
- * judgment that followed him in another, so those are settled where they stand.
+ * judgment that followed him in another, so those are settled where they stand. Of two cases of one
+ * name, "Intel (n 2)" and "Intel (n 5)" are likely each, and the answer for one is not the other's.
  */
 export function confirmationKey(citation: CitationContext, footnoteId: string): string {
   if (citation.backReference || citation.otherDocument === 'order' || opinionOrJudgment(citation)) return citationKey(citation, footnoteId);
   const offered = new Set(citation.candidates?.map((candidate) => candidate.documentType));
   const kindOffered = offered.size === 1 && !offered.has('judgment') ? [...offered][0] : undefined;
   const meant = citation.otherDocument ?? citation.pinpointMismatch ?? kindOffered;
-  return `${citation.value.toLowerCase()}${meant ? ` (${meant})` : ''}`;
+  const citedIn = (citation.candidates?.length ?? 0) > 1 ? citation.citedIn : undefined;
+  return `${citation.value.toLowerCase()}${meant ? ` (${meant})` : ''}${citedIn ? ` (n ${citedIn.footnote})` : ''}`;
 }
 
 /** The citation as the reviewer settled it. The date its own footnote gives is still the footnote's. */
@@ -314,22 +316,27 @@ export function candidateLabel(candidate: CitationCandidate): string {
  * forced click on the ones that are not in doubt.
  */
 export function resolutionNote(citation: CitationContext): string {
-  const how = resolvedBy(citation);
-  // "Intel v Commission, cited in footnote 15" where footnote 15 cites something else: the
-  // name still says which case, and the cross-reference is the drafter's to fix.
-  const citedIn = citation.citedIn;
-  if (citedIn && !citedIn.agrees) {
-    return `${how} It says it was cited in footnote ${citedIn.footnote}, which does not cite this authority — check that cross-reference.`;
+  const { citedIn, backReference } = citation;
+  const notes = [resolvedBy(citation)];
+  // "Intel v Commission, cited in footnote 15", "Intel (n 15)", where footnote 15 cites something
+  // else: the name still says which case, and the cross-reference is the drafter's to fix.
+  if (citedIn && !citedIn.agrees) notes.push(wrongFootnoteNote(citedIn, 'this authority'));
+  // "Ibid. at 12", "Intel (n 5) 12": the document is the one meant, and what is shown is its
+  // beginning. Without a word about it, that reads as the reference having named no passage at all.
+  if (backReference?.unreadPinpoint || citedIn?.unreadPinpoint) {
+    notes.push('It is followed by a number Ibid could not read as a paragraph or an article, so the passage it cites is not shown.');
   }
-  // "Ibid. at 12": the document is the one meant, and what is shown is its beginning. Without a
-  // word about it, that reads as the reference having named no passage at all.
-  return citation.backReference?.unreadPinpoint
-    ? `${how} It is followed by a number Ibid could not read as a paragraph or an article, so the passage it cites is not shown.`
-    : how;
+  return notes.join(' ');
 }
 
+/** Ibid has not looked in a footnote that comes after, so it does not say what that one cites. */
+const wrongFootnoteNote = ({ footnote, notAbove }: NonNullable<CitationContext['citedIn']>, what: string) =>
+  `It says it was cited in footnote ${footnote}, which does not ${notAbove ? 'come before this one' : `cite ${what}`} — check that cross-reference.`;
+
+const NUMBERS_MOVED = 'other footnote numbers in this document lead to the wrong footnote, so Ibid does not go by it.';
+
 function resolvedBy(citation: CitationContext): string {
-  const footnote = citation.backReference?.footnote;
+  const footnote = citation.backReference?.footnote ?? citation.citedIn?.footnote;
   switch (citation.resolutionMethod) {
     case 'user_confirmed': return citation.backReference
       ? 'Confirmed by you for this reference.'
@@ -356,11 +363,13 @@ function resolvedBy(citation: CitationContext): string {
 /**
  * What an unresolved citation tells the reviewer. A back-reference needs its own wording:
  * nothing "defines" an `Ibid.`, and the useful thing to say is which footnote it points at,
- * so the reviewer knows where to look rather than being told the document is silent.
+ * so the reviewer knows where to look rather than being told the document is silent. So does a
+ * name with a footnote's number behind it, "Intel (n 5)".
  */
 export function unresolvedMessage(citation: CitationContext): string {
   const suggested = citation.candidates ?? [];
   const footnote = citation.backReference?.footnote;
+  const { citedIn } = citation;
 
   if (citation.pinpointMismatch) {
     const what = citation.pinpointMismatch === 'recital' ? 'a recital' : 'an article';
@@ -370,20 +379,38 @@ export function unresolvedMessage(citation: CitationContext): string {
       : `"${citation.value}" cites ${what}, but the authority this document gives that name is a judgment, which has none — ${meant} is meant, and the document does not say which.`;
   }
   if (opinionOrJudgment(citation)) {
-    return `"${citation.value}" stands after an Advocate General's name here: that can be the Opinion or the judgment, and the text does not say which.`;
+    const either = `"${citation.value}" stands after an Advocate General's name here: that can be the Opinion or the judgment, and the text does not say which.`;
+    if (!citedIn) return either;
+    if (!citedIn.agrees) return `${either} ${wrongFootnoteNote(citedIn, 'that case')}`;
+    if (citedIn.doubt === 'numbers') return `${either} Footnote ${citedIn.footnote}, which it names, would narrow it down, but ${NUMBERS_MOVED}`;
+    if (citedIn.doubt === 'definition') return `${either} This document gives the name to one case, and footnote ${citedIn.footnote}, which it names, cites another.`;
+    return either;
   }
   if (citation.otherDocument) {
     const what = { order: 'an order', opinion: "an Advocate General's Opinion", judgment: 'a judgment' }[citation.otherDocument];
     return `This cites ${what} in "${citation.value}", and nothing in this document says which.`;
   }
   if (citation.status === 'unconfirmed_suggestion') {
-    return `This document does not define "${citation.value}". Ibid recognises the name from its list of frequently cited cases — confirm before relying on it.`;
+    const suggestion = `This document does not define "${citation.value}". Ibid recognises the name from its list of frequently cited cases — confirm before relying on it.`;
+    return citedIn && !citedIn.agrees ? `${suggestion} ${wrongFootnoteNote(citedIn, 'that case')}` : suggestion;
   }
   if (citation.backReference) {
     if (suggested.length) return `Footnote ${footnote} cites more than one authority, so "${citation.value}" does not say which of them is meant.`;
     return footnote
       ? `"${citation.value}" points back to footnote ${footnote}, which does not establish an authority to point at.`
       : `"${citation.value}" points back to an authority cited before it, but nothing before it establishes one.`;
+  }
+  if (citedIn) {
+    const number = citedIn.footnote;
+    if (!suggested.length) {
+      const says = `"${citation.value}" says it was cited in footnote ${number}`;
+      return citedIn.notAbove ? `${says}, which does not come before this one, so Ibid could not tell which authority is meant.`
+        : `${says}, and Ibid could not tell which authority is meant — look at that footnote.`;
+    }
+    const several = `"${citation.value}" could refer to more than one authority`;
+    if (citedIn.doubt === 'numbers') return `${several}. Footnote ${number}, which it names, would narrow it down, but ${NUMBERS_MOVED}`;
+    if (citedIn.doubt === 'definition') return `${several}: this document gives the name to one, and footnote ${number}, which it names, cites another.`;
+    return `${several}, and footnote ${number}, which it names, ${citedIn.agrees ? 'does not settle which' : citedIn.notAbove ? 'does not come before this one' : 'cites none of them'}.`;
   }
   return suggested.length
     ? `"${citation.value}" could refer to more than one authority, and this document does not say which.`

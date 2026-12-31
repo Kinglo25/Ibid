@@ -11,6 +11,9 @@ const one = (footnotes: string[], index: number): CitationContext => {
 };
 
 const LEAD = 'Case C-293/12 Digital Rights Ireland, ECLI:EU:C:2014:238, para. 40.';
+const INTEL_GC = 'Judgment of 12 June 2014, Intel v Commission, T-286/09, EU:T:2014:547.';
+const INTEL = 'Judgment of 6 September 2017, Intel v Commission, C-413/14 P, EU:C:2017:632.';
+const AKZO = 'Case C-62/86 AKZO v Commission, EU:C:1991:286, para. 71.';
 
 describe('footnote numbering, which back-references count on', () => {
   test('an empty footnote keeps its slot, so the ones after it keep their numbers', () => {
@@ -72,6 +75,18 @@ describe('confirmation scope', () => {
     assert.notEqual(key('Order of the President of the Court in Intel, para. 4.'), key('Order of the President of the Court in Intel, para. 4.', 'footnote-8'));
   });
 
+  test('nor where it gives the number of another footnote', () => {
+    // "Intel (n 1)" and "Intel (n 2)" are the two cases of that name. One answer served for both.
+    const [first, again, second, plain] = ['Intel (n 1), para. 5.', 'Intel (n 1), para. 9.', 'Intel (n 2), para. 5.', 'Intel, para. 5.']
+      .map((reference) => confirmationKey(one([INTEL_GC, INTEL, AKZO, 'AKZO (n 1), para. 71.', reference], 4), 'footnote-5'));
+    assert.equal(first, again);
+    assert.equal(new Set([first, second, plain]).size, 3);
+    // A name Ibid suggests one case for is that case, whichever footnote it says it was cited in.
+    const [numbered, bare] = ['Van Gend en Loos (n 1), para. 12.', 'Van Gend en Loos, para. 14.'].map((reference) => one([AKZO, reference], 1));
+    assert.deepEqual([numbered, bare].map((citation) => citation.status), ['unconfirmed_suggestion', 'unconfirmed_suggestion']);
+    assert.equal(confirmationKey(numbered, 'footnote-2'), confirmationKey(bare, 'footnote-3'));
+  });
+
   test('nor is a judgment suggested for a name settled by choosing its Opinion', () => {
     const opinion = one(['Opinion of Advocate General Cruz Villalón in Digital Rights Ireland, point 5.'], 0);
     const judgment = one(['Digital Rights Ireland, paragraph 5.'], 0);
@@ -126,6 +141,27 @@ describe('what the reviewer is told about a resolution', () => {
     assert.equal(resolutionNote(one([LEAD, 'Ibid. at 12.'], 1)),
       'Read as the authority cited immediately before it, in footnote 1. It is followed by a number Ibid could not read as a paragraph or an article, so the passage it cites is not shown.');
     assert.doesNotMatch(resolutionNote(one([LEAD, 'Ibid.'], 1)), /could not read/, 'a bare Ibid. repeats the passage');
+  });
+
+  test('names the footnote whose number settled which case a name is', () => {
+    // It read "footnote undefined": only an Ibid. or a supra note was thought to have a number.
+    for (const reference of ['Intel (n 2), para. 54.', 'Intel v Commission, cited in footnote 2, para. 54.']) {
+      assert.equal(resolutionNote(one([INTEL_GC, INTEL, reference], 2)), 'Read from footnote 2, which this reference names.', reference);
+    }
+  });
+
+  test('says that the number in "(n 5)" is of another footnote, and that a number after it was not read', () => {
+    const how = 'Inferred from a case name this document cites in full earlier.';
+    const elsewhere = 'It says it was cited in footnote 1, which does not cite this authority — check that cross-reference.';
+    const unread = 'It is followed by a number Ibid could not read as a paragraph or an article, so the passage it cites is not shown.';
+    for (const [reference, note] of [['AKZO (n 2), para. 71.', how], ['AKZO (n 1), para. 71.', `${how} ${elsewhere}`], ['AKZO (n 2) 71.', `${how} ${unread}`], ['AKZO (n 1) 71.', `${how} ${elsewhere} ${unread}`]]) {
+      assert.equal(resolutionNote(one([LEAD, AKZO, reference], 2)), note, reference);
+    }
+    // Ibid has not read what stands further down, and says nothing of it: footnote 4 here does cite the case.
+    for (const footnote of [3, 4, 50]) {
+      assert.equal(resolutionNote(context([LEAD, AKZO, `AKZO (n ${footnote}), para. 71.`, AKZO], 2)[0]),
+        `${how} It says it was cited in footnote ${footnote}, which does not come before this one — check that cross-reference.`);
+    }
   });
 
   test('a citation that states its own identifier claims no inference', () => {
@@ -207,6 +243,42 @@ describe('what the reviewer is told about a gap', () => {
     // The Opinion for the first is not the Opinion for the second, and "Intel" alone is neither.
     assert.equal(new Set([confirmationKey(explained, 'footnote-2'), confirmationKey(followed, 'footnote-3'), confirmationKey(plain, 'footnote-4')]).size, 3);
     assert.deepEqual([plain.status, plain.documentType], ['resolved', 'judgment']);
+  });
+
+  test('and so it is with a footnote\'s number, which says which case and not which document of it', () => {
+    const opinion = '"Intel" stands after an Advocate General\'s name here: that can be the Opinion or the judgment, and the text does not say which.';
+    const APPEAL = 'Judgment of 24 October 2024, Commission v Intel, C-240/22 P, EU:C:2024:915, para. 181.';
+    const asked = (notes: string[]) => context(notes, notes.length - 1)[0];
+    const plain = asked([INTEL, APPEAL, 'AG Wahl in Intel (n 1), point 54.']);
+    assert.equal(unresolvedMessage(plain), opinion);
+    assert.deepEqual(plain.candidates?.map(candidateLabel), ['Intel v Commission (opinion)', 'Intel v Commission (judgment)']);
+    assert.notEqual(confirmationKey(plain, 'footnote-3'), confirmationKey(plain, 'footnote-4'));
+    // A number that leads elsewhere is said, before the choice and after it.
+    const wrong = asked([INTEL, AKZO, 'AG Wahl in Intel (n 2), point 54.']);
+    assert.equal(unresolvedMessage(wrong), `${opinion} It says it was cited in footnote 2, which does not cite that case — check that cross-reference.`);
+    assert.match(resolutionNote(confirmedAs(wrong, wrong.candidates![0])), /cited in footnote 2, which does not cite this authority/);
+    assert.equal(unresolvedMessage(asked([INTEL, 'AG Wahl in Intel (n 7), point 54.'])), `${opinion} It says it was cited in footnote 7, which does not come before this one — check that cross-reference.`);
+    assert.equal(unresolvedMessage(asked([INTEL, APPEAL, AKZO, 'AKZO (n 2), para. 71.', 'AG Wahl in Intel (n 1), point 54.'])),
+      `${opinion} Footnote 1, which it names, would narrow it down, but other footnote numbers in this document lead to the wrong footnote, so Ibid does not go by it.`);
+    assert.equal(unresolvedMessage(asked(['Case C-413/14 P Intel v Commission, EU:C:2017:632 (‘Intel’).', APPEAL, 'AG Wahl in Intel (n 2), point 54.'])),
+      `${opinion} This document gives the name to one case, and footnote 2, which it names, cites another.`);
+  });
+
+  test('a name with a footnote\'s number is told what became of the number', () => {
+    const says = (notes: string[]) => unresolvedMessage(context(notes, notes.length - 1)[0]);
+    const which = '"Intel" could refer to more than one authority';
+    assert.equal(says([INTEL_GC, INTEL, AKZO, 'Intel (n 3), para. 54.']), `${which}, and footnote 3, which it names, cites none of them.`);
+    assert.equal(says([INTEL_GC, INTEL, 'Intel (n 3), para. 54.']), `${which}, and footnote 3, which it names, does not come before this one.`);
+    assert.equal(says([`${INTEL_GC.slice(0, -1)}; ${INTEL}`, 'Intel (n 1), para. 54.']), `${which}, and footnote 1, which it names, does not settle which.`);
+    assert.equal(says([INTEL_GC, INTEL, AKZO, 'AKZO (n 2), para. 71.', 'Intel (n 2), para. 54.']),
+      `${which}. Footnote 2, which it names, would narrow it down, but other footnote numbers in this document lead to the wrong footnote, so Ibid does not go by it.`);
+    assert.equal(says([INTEL_GC, 'Case C-413/14 P Intel v Commission, EU:C:2017:632 (‘Intel’).', 'Intel (n 1), para. 54.']),
+      `${which}: this document gives the name to one, and footnote 1, which it names, cites another.`);
+    assert.equal(says([LEAD, 'Hoffmann (n 1), para. 89.']), '"Hoffmann" says it was cited in footnote 1, and Ibid could not tell which authority is meant — look at that footnote.');
+    assert.equal(says([LEAD, 'Hoffmann (n 7), para. 89.']), '"Hoffmann" says it was cited in footnote 7, which does not come before this one, so Ibid could not tell which authority is meant.');
+    const suggested = 'This document does not define "Van Gend en Loos". Ibid recognises the name from its list of frequently cited cases — confirm before relying on it.';
+    assert.equal(says([LEAD, 'Van Gend en Loos (n 1), para. 12.']), `${suggested} It says it was cited in footnote 1, which does not cite that case — check that cross-reference.`);
+    assert.equal(says(['Van Gend en Loos, para. 12.', 'Van Gend en Loos (n 1), para. 14.']), suggested);
   });
 
   test('an ordinary short form keeps the wording it had', () => {

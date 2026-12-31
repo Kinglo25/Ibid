@@ -1,6 +1,6 @@
 # Ibid engineering handoff
 
-Last updated: 2026-12-30
+Last updated: 2026-12-31
 
 ## Goal
 
@@ -62,9 +62,9 @@ npm run verify   # lint → test type-check → tests → build
 ```
 
 - `npm run lint` passes with no errors or warnings across all three workspaces.
-- `npm run test` passes: 1,066 tests (513 detection and resolution, 366 resolver, document store, contract and the server process, 187 task pane — three of those skip where their sample document is not in the checkout). Note the pre-existing intermittent hang in `addin/test/App.test.tsx` recorded under "Known issue" below — re-run if a verify stalls.
+- `npm run test` passes: 1,105 tests (547 detection and resolution, 366 resolver, document store, contract and the server process, 192 task pane — three of those skip where their sample document is not in the checkout). Note the pre-existing intermittent hang in `addin/test/App.test.tsx` recorded under "Known issue" below — re-run if a verify stalls.
 - `npm run answer-key` passes: six documents against their answer keys, 753 citations read by hand — the 2026 draft merger guidelines (624), and the replies to the Article 102 and merger-guidelines consultations from Allen & Overy, Linklaters, Vogel & Vogel (in French), the City of London Law Society and Freshfields (129 between them). One citation at a wrong document, which the note itself reads that way and which the known list quotes and explains; 4 at a wrong pinpoint, each reading so in the .docx itself. Every other gap is listed with its reason in `scripts/answer-keys/<name>.known.json`, and reading those lists is most of what these documents have to say. Outside `verify`: it needs the documents, which are not in the repository — `npm run samples` fetches five of the six.
-- `npm run corpus` passes: 58 documents, all read, 6,599 notes and 4,218 parentheses in the running text, 3,509 citations, 566 identifiers checked against CELLAR, 3 disagreements between a citation's own ECLI and the identifier derived from its case number — all three the document's own error, each checked by hand against the footnote and against the live document and written down in `scripts/corpus-known.json` (24 November 2026). Outside `verify`: it needs the network and takes about twenty minutes.
+- `npm run corpus` passes: 58 documents, all read, 6,599 notes and 4,218 parentheses in the running text, 3,519 citations, 566 identifiers checked against CELLAR, 3 disagreements between a citation's own ECLI and the identifier derived from its case number — all three the document's own error, each checked by hand against the footnote and against the live document and written down in `scripts/corpus-known.json` (24 November 2026). Outside `verify`: it needs the network and takes about twenty minutes.
 - `npm run word-check` passes: the .docx reader and real Word agree on all 1,991 footnotes of the Intel decision, and on every other sample. Outside `verify`: it needs Word on Windows.
 - `npm run typecheck:test` passes (`tsconfig.test.json`, plus `addin/tsconfig.test.json`).
 - `npm run build` passes (shared TypeScript, API TypeScript, and Vite production build).
@@ -978,6 +978,9 @@ Details that are load-bearing:
 
 Not built: resolving a back-reference by skipping past a footnote that establishes
 nothing. See the known limits.
+
+"Intel (n 5), para 54" is not one of these. The name resolves it, as any short form, and the
+number is held against it: see "A case cited back by its footnote's number, 31 December 2026".
 
 **Frequent-case fallback table** (`FREQUENT_CASES`). Citation frequency is
 heavily skewed, and landmark cases are exactly the ones named without ever being
@@ -1966,7 +1969,121 @@ The pane:
   (`passageCited`): every identifier, the date and the whole of the pinpoint.
 
 Seen and left: "Art. 6 para. 1 lit. f GDPR", and "COMP/38784" without its full stop, are not read.
-Items 5 and 12 of "Recommended next implementation work" are the two that matter more.
+What is left of item 5 of "Recommended next implementation work" matters more. So did item 12, which
+is the next section.
+
+### A case cited back by its footnote's number, 31 December 2026
+
+"Intel (n 5), para 54" is how UK practice cites a case back, and nothing was read for it: a name with
+no paragraph beside it is dropped, and `CITED_ELSEWHERE` knew "cited in footnote 5" and "supra note
+5", not the number alone. `CITED_BY_NUMBER` reads "(n 5)", "(fn 5)", "(n. 5)", "(note 5)", "(footnote
+5)", "(see footnote 5)", "[n 5]", "(n 5, para 54)" and "Intel, n 5, para 54", and after it a paragraph
+can stand in brackets of its own, "Unilever (n 34) [52]".
+
+Which case:
+
+- **The name says which case, and the number is checked against it** (`citedIn`), as for "cited in
+  footnote 2". Where the footnote does not cite that case, or comes after this one, the pane says so
+  beside the passage.
+- **The number chooses between two cases of one name only where the document's numbers lead where
+  they say** (`numbersLeadToTheirNames`). Ibid counts footnotes by position, and a document converted
+  from PDF, or still being drafted, counts them otherwise. One name and number that do not meet are
+  enough: no number in that document then chooses, and the reviewer is asked. In the 95 documents that
+  is the four a conversion had numbered afresh, Akman and Colangelo among them. Nor does it choose
+  against a name the document defines for another case.
+- **The number says which case, and not which document of it.** "AG Wahl in Intel (n 1), point 54" can
+  be the Opinion or the judgment. Written "cited in footnote 1" it opened the judgment, because footnote
+  1 cites that. The two are offered now, of the case footnote 1 cites. So they are for "AG Wahl, Intel,
+  point 54". Where that footnote cites the Opinion and not the judgment, the words and the number agree,
+  and the Opinion opens.
+- **A footnote that is a question itself settles nothing** (`isAskedThere`), though its number is right,
+  and though it cites another case of that name in full beside the question.
+- **With a number, the name is a reference of its own**, whatever else its footnote cites
+  (`isOneCitationWith`). In "Case C-240/22 P, Commission v Intel, EU:C:2024:915, para 181; Intel (n 1),
+  para 54" the second name is no part of the first citation. Without a number it is still taken for one,
+  and nothing is shown for it. None of the 95 documents has that.
+- **The number can bear out a name Ibid would not have derived** (`namesTheNumberBearsOut`). "Clair
+  (see footnote 162)" is BNIC v Clair, because footnote 162 cites it.
+- **A name can be something else in this document** (`otherUseOf`). "Bundeskartellamt (n 5)" is the
+  paper that footnote 5 cites, and not Meta Platforms v Bundeskartellamt. "DGs (n 1) para. 51" is the
+  draft guidelines, and nothing is shown for it.
+- **A bare number after the bracket is not a paragraph.** "European Commission (n 9) 20-21" is a paper
+  cited by page. After a case, "Intel (n 5) 54" opens the judgment at its beginning, and the pane says
+  that a number was not read.
+- **The Opinion can be named after the case** (`OPINION_AFTER`): "Intel (n 5), Opinion of AG Wahl, para
+  54" opened the judgment.
+- **A party's name beside a "v" is that other case's** (`inAnotherCase`). "Commission v Intel (n 1)" is
+  not Intel v Commission, and "Intel v AMD" is neither. It was wrong without a number too: "(Commission
+  v. Intel, para. 181)", in the International Bar Association's reply, opened the judgment under
+  appeal. It is a gap now.
+
+What a case is called matters more than it did, so that was checked too:
+
+- **In a list, a case could take its neighbour's name** (`caseNameBeside`). "Case C-62/86 AKZO v
+  Commission [1991] ECR I-3359 and Case T-65/89 BPB Industries" called both AKZO, and "TeliaSonera,
+  C-52/09, Post Danmark, C-209/10" called the first one Post Danmark. Eight citations in six of the
+  documents had it. Where a name can be either neighbour's, what stands in front of the first number
+  says which way round the list is written, and a name that is not settled so is left out.
+- Every name Ibid takes for a court document in the 95 documents and in `samples/` was held against the
+  title CELLAR has for it, 3,398 of them. 37 different ones share no word with it, and all were read:
+  they are abbreviations, usual names ("Magill"), or the document's own mistake. None is another
+  case's by Ibid's doing. 29 more have no title there, and were read in the document.
+
+Two older faults, both live, were put right with it:
+
+- **A case's own name was read again, as another case's.** "Case COMP/C-3/39.391 EFIM, paragraph 16", in
+  Baker McKenzie's reply, opened the decision and beside it EFIM v Commission, C-56/12 P, at 16.
+  "C-240/22 P, Kommission gegen Intel, ECLI:EU:C:2024:915", in `halbach-a102.docx`, also opened the
+  judgment in C-413/14 P, which that document calls Intel. That made six wrong passages in five
+  footnotes. A name straight behind a Commission number (`NAME_BEHIND`), or between a case's number and
+  its own ECLI (`isBesideItsNumber`), is that case's. "Case 86/76 Hoffmann-La Roche, paragraph 71" in the
+  Intel decision and "Case C-377/22 – SEN, paras 77-78" in the Weck reply still open the case by its name:
+  there the number is the document's mistake.
+- **"Ibid." read past a question.** In "Intel, para 54; ibid., para 55", where the document cites two
+  Intels, the "ibid." opened what the footnote before cites, at 55. It is a question now as well. No
+  "Ibid." in the 95 documents stands behind one.
+
+On the 95 documents: 4,565 citations before and 4,591 after, 3,884 resolved and now 3,904. The six wrong
+passages are gone. 38 are new and each was read in its footnote: 28 are resolved (17 in Akman, Fumagalli
+and Motta's reply, 6 in the French beef decision, 2 each in Deutsche Telekom and in Colangelo, 1 in
+Marinova), and 10 are gaps: 4 were silent, 4 had half the name, and 2 had opened a wrong document, the
+one in the Bar Association's reply and a Commission decision on Michelin in Baker McKenzie's, which had
+opened the judgment. All 28 were opened through `api/server.mjs` against the live service, and each is
+the case and the paragraph cited. The answer keys are unchanged. The pane was run on these documents
+outside Word. Desktop Word was not tried.
+
+The rules for an Advocate General and for a full citation of the same name rest on made-up footnotes. An
+Advocate General stands before a footnote's number once in the 95 documents, and there with the word
+"opinion", and no such name stands beside a full citation. The Opinion and the judgment offered for
+"AG Wahl in Intel (n 1), point 54" were each opened live, at point 54.
+
+The cases the documents name, up to 300 names a document, were then cited back by the right footnote and
+by a wrong one: 12,754 references made up for the purpose, each read alone and again behind a full
+citation of the same case. 22 opened another case than the one they were made from. All were read, and
+in each the document uses the name for the case that opened. Behind the full citation all but 4 read the
+same. Those 4 have a bracket in the name, and nothing is read for them there.
+
+Seen and left:
+
+- "Frubo, paragraphs 22 to 27 (see footnote 163)", with the number after the paragraph, is read by its
+  name alone. "Intel judgment (n 5)", "(nn 5 and 7)", "(n 5 below)", "(n 5: para 54)" and a number of four
+  digits, "(see footnote 1099)" in the Intel decision, are not read.
+- A Commission decision cited back so, "Google Shopping (n 3), recital 345", is a gap by its name.
+- "Name, supra note 5" still goes by the number alone. That one opens wrong documents: item 13.
+- Three forms can still open the wrong document of a case, or the wrong court's. None of the 95 documents
+  has one. "Opinion of AG Wahl in Intel" opens Advocate General Medina's where that is the only Opinion
+  the document cites by the name, because the name of the Advocate General is not compared. In "AG Wahl
+  noted this (Intel (n 1), point 54)" the Advocate General is named too far off to be seen, and the
+  judgment opens. "The General Court in Intel, para 54" opens the Court of Justice's judgment where the
+  document cites no other.
+- "Bronner, para. 54; ibid., para. 55", where nothing says what Bronner is, still has the "ibid." read as
+  what the footnote before cites. None of the 95 documents has that either.
+- "Case C-52/09, TeliaSonera, EU:C:2011:83", with a comma on both sides of a single name, gets no name, so
+  "TeliaSonera (n 1), para 31" is reported as not found. No later short form in the documents is lost by it.
+- A passage written before the ECLI is not read, "C-680/20, para 37, EU:C:2023:33": 2 of 1,360 cases cited
+  by number and ECLI, and the judgment opens without its passage.
+- After a choice between an Opinion and the judgment the pane says "Confirmed by you for this document."
+  The choice holds for that one reference.
 
 ### Known issue: in desktop Word only a highlighted selection reaches the pane
 
@@ -2153,7 +2270,8 @@ Then sideload `addin/manifest.xml` in Word and open the sample document. Select 
 9. **Read a notice, a set of guidelines or a communication cited by its Official Journal reference.** The largest single gap the answer keys show, and it is one gap seen from two sides: the instrument is never reported, and every short form the document then uses for it ("the Guidance", "HMG", "the Market Definition Notice") has nothing to resolve against and is offered to the reviewer as unresolved — 19 of the City of London Law Society's outcomes alone. A notice is cited by where it was published and by no number of its own, and its CELEX cannot be derived from that: `52004XC0205(02)` carries a sequence number nothing in the citation states. CELLAR answers by the reference itself, which is what makes this tractable. Worked out once already on the `local-detection-line` branch, with `oj`/`ojDate` on the citation, a fetch by reference, and a check against the date the footnote gives; that branch is not mergeable as a whole (see below) but this is the part worth lifting out of it.
 10. ~~Tell the reviewer when a judgment's own date does not match the judgment retrieved.~~ **Done** — see "Before the review of 29 December 2026" above. The document is still the one the case number derives; choosing the other judgment by its date is not attempted.
 11. ~~Say when the ECLI the footnote quoted was not found and the document came from the case number instead.~~ **Done**, same section.
-12. **Read "Intel (n 5), para. 54".** It is how UK practice cites back to an earlier footnote, and nothing at all is shown for it: `CITED_ELSEWHERE` knows "cited in footnote 5", "footnote 5 above" and "supra note 5", and not the number alone in brackets. In the reply of Akman, Fumagalli and Motta to the 2024 draft guidelines, 54 of the 56 names followed by "(n …)" have nothing read beside them; some of those are papers and the draft itself, which are not Ibid's to open.
+12. ~~Read "Intel (n 5), para. 54".~~ **Done** — see "A case cited back by its footnote's number, 31 December 2026" above.
+13. **Hold the name in front of "supra note 23" against that footnote.** It goes by the number alone, and the number is a position, so where a conversion from PDF has run notes together it leads to another case. The pane then says "Read from footnote 23", and nothing about the name. In the International Center for Law & Economics' reply to the 2024 draft guidelines, where the 20th note Ibid counts is printed as the 23rd, "Intel II, supra note 23, para. 136" opens the European Superleague judgment, and "Google Shopping, supra note 21" opens Google Android, twice. Those three are the only ones in that reply that open anything. Another 26, such as "Unilever, supra note 4, para. 37", are ambiguous because footnote 4 cites several cases, and the name would settle them. `hasTheWordsOf` and `numbersLeadToTheirNames` do this for "(n 23)". The rule to change is written down as a test: "the name in front of a supra note is not separately reported as an unresolved gap". The same reading loses a paragraph written after the bracket: "Kim (supra note 23), para 54" is shown at the paragraph footnote 23 cites. No document read so far has that form.
 
 ### The parked detection line, and why it was not merged
 

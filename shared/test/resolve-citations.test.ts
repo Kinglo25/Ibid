@@ -464,6 +464,30 @@ describe('Layer 3 — back-references (Ibid., Id., supra note n)', () => {
     assert.equal(citation.backReference?.footnote, 1, 'it still says where it looked');
   });
 
+  test('reports an Ibid. behind a citation that is a question still, and does not read on past it', () => {
+    // "Intel" is two judgments here, and nothing says which. The "ibid." behind it opened what the
+    // footnote above cites, or the other authority in its own: AKZO, at a paragraph 55 of Intel.
+    const above = ['Judgment of 6 September 2017, Intel v Commission, C-413/14 P, EU:C:2017:632, paragraph 138.', 'Judgment of 12 June 2014, Intel v Commission, T-286/09, EU:T:2014:547.', 'Case C-62/86 AKZO v Commission, EU:C:1991:286, para. 71.'];
+    const ibid = (...notes: string[]) => {
+      const found = at([...above, ...notes], above.length + notes.length - 1).at(-1)!;
+      return [found.status, found.celex, found.candidates?.map((candidate) => candidate.celex), found.backReference?.footnote, found.pinpoint?.paragraphs];
+    };
+    const nothing = ['unresolved_not_found', undefined, undefined, 4, [55]];
+    for (const question of ['Intel, para. 54', 'AG Wahl in Intel (n 1), point 54', 'Order in Intel, para. 54']) {
+      assert.deepEqual(ibid(`${question}; ibid., para. 55.`), nothing, question);
+      assert.deepEqual(ibid(`${question}.`, 'Ibid., para. 55.'), nothing, question);
+    }
+    const oneOf = (...candidates: string[]) => ['unresolved_ambiguous', undefined, candidates, 4, [55]];
+    for (const notes of [['AKZO, para. 71; Intel, para. 54; ibid., para. 55.'], ['AKZO, para. 71; Intel, para. 54.', 'Ibid., para. 55.'], ['AKZO, para. 71; Intel, para. 54.', 'Supra note 4, para. 55.']]) {
+      assert.deepEqual(ibid(...notes), oneOf('62009TJ0286', '62014CJ0413', '61986CJ0062'), notes.join(' | '));
+    }
+    assert.deepEqual(ibid('AKZO, para. 71; AG Wahl in Intel (n 1), point 54.', 'Ibid., point 55.'), oneOf('62014CJ0413', '62014CC0413', '61986CJ0062'));
+    // So it is behind a name that nothing in the document defines.
+    assert.deepEqual(ibid('AKZO, para. 71; Bronner, para. 54.', 'Ibid., para. 55.'), oneOf('61986CJ0062'));
+    // "Ibid., recital 5" has nothing to do with a judgment where nothing says that one is meant.
+    assert.equal(at([...above, 'Bronner, recital 5.', 'Ibid., recital 6.'], 4)[0].pinpointMismatch, undefined);
+  });
+
   test('never resolves against an authority the document itself never established', () => {
     // The preceding footnote holds a frequent-case suggestion, which is Ibid's own outside
     // knowledge rather than something the document said. An Ibid. inheriting it would
@@ -570,6 +594,17 @@ describe('Layer 3 — back-references (Ibid., Id., supra note n)', () => {
     assert.equal(only(settled[3]).caseNumber, 'C-362/14');
     assert.equal(only(settled[3]).resolutionMethod, 'confirmed_back_reference');
     assert.deepEqual(only(settled[3]).pinpoint, { paragraphs: [95] }, 'its own pinpoint is kept');
+  });
+
+  test('and so it does within the footnote, but not where that cites something else as well', () => {
+    const above = ['Judgment of 6 September 2017, Intel v Commission, C-413/14 P, EU:C:2017:632, paragraph 138.', 'Case C-62/86 AKZO v Commission, EU:C:1991:286, para. 71.'];
+    const settledAs = (celex: string | undefined, ...notes: string[]) => reresolveBackReferences(detectCitationsAcrossFootnotes([...above, ...notes]).map((citations) => citations.map((citation) => (
+      celex && citation.otherDocument === 'opinion' ? { ...citation, ...citation.candidates!.find((candidate) => candidate.celex === celex), status: 'resolved' as const, resolutionMethod: 'user_confirmed' as const, candidates: undefined } : citation)))).at(-1)!.at(-1)!;
+    const chosen = settledAs('62014CC0413', 'AG Wahl in Intel (n 1), point 54; ibid., point 55.');
+    assert.deepEqual([chosen.status, chosen.celex, chosen.resolutionMethod, chosen.pinpoint?.paragraphs], ['resolved', '62014CC0413', 'confirmed_back_reference', [55]]);
+    // Unanswered, the question stands in the way here too, and AKZO is no answer to it.
+    for (const celex of [undefined, '62014CC0413']) assert.equal(settledAs(celex, 'AKZO, para. 71; AG Wahl in Intel (n 1), point 54.', 'Ibid., point 55.').status, 'unresolved_ambiguous');
+    assert.equal(settledAs(undefined, 'Order in Intel, para. 54.', 'Ibid., para. 55.').status, 'unresolved_not_found');
   });
 
   test('one confirmation carries down a whole chain', () => {
@@ -1318,12 +1353,13 @@ describe('a case\'s short name after the word for one of its documents', () => {
     // guidelines. "The Court followed AG Wahl in Intel, paragraph 138" is the judgment, in the same words.
     const offered = (found: CitationMatch) => [found.status, found.otherDocument, found.candidates?.map((candidate) => candidate.celex), found.pinpoint?.paragraphs[0]];
     for (const reference of ['See Advocate General Jääskinen in L’Oréal and Others, point 54.', 'As AG Jääskinen explained in L’Oréal and Others, point 54.', 'As the Advocate General noted in L’Oréal and Others, point 54.',
-      'The Court did not follow its Advocate General in L’Oréal and Others, paragraph 54.', 'Jääskinen AG in L’Oréal and Others, point 54.', 'Comme l’avocat général M. Jääskinen l’a relevé dans l’affaire L’Oréal and Others, point 54.']) {
+      'The Court did not follow its Advocate General in L’Oréal and Others, paragraph 54.', 'Jääskinen AG in L’Oréal and Others, point 54.', 'AG Jääskinen, L’Oréal and Others, point 54.', 'See Advocate General Jääskinen, L’Oréal and Others, point 54.', 'So said AG Jääskinen (L’Oréal and Others, point 54).', 'In the opinion of AG Jääskinen (L’Oréal and Others, point 54).', 'L’avocat général M. Jääskinen (L’Oréal and Others, point 54).', 'Comme l’avocat général M. Jääskinen l’a relevé dans l’affaire L’Oréal and Others, point 54.']) {
       assert.deepEqual(offered(only(at([LOREAL, reference], 1))), ['unresolved_ambiguous', 'opinion', ['62009CC0324', '62009CJ0324'], 54], reference);
     }
     const known = only(at(['As AG Cruz Villalón explained in Digital Rights Ireland, point 54.'], 0));
     assert.deepEqual(offered(known), ['unresolved_ambiguous', 'opinion', ['62012CC0293', '62012CJ0293'], 54]);
-    // Settled where the document says more: it cites the Opinion alone, or the General Court's judgment, which had none.
+    // Settled where the document says more: whose the passage is, that it cites the Opinion alone, or the General Court's judgment, which had none.
+    assert.deepEqual(read(only(at([LOREAL, 'L’Oréal and Others, point 54, per AG Jääskinen.'], 1))).slice(0, 3), ['resolved', 'opinion', '62009CC0324']);
     const opinion = 'Opinion of Advocate General Jääskinen in L’Oréal and Others, C-324/09, EU:C:2010:757.';
     assert.deepEqual(read(only(at([opinion, 'As AG Jääskinen explained in L’Oréal and Others, point 54.'], 1))), ['resolved', 'opinion', '62009CC0324', 'ECLI:EU:C:2010:757', 54]);
     const [appealed] = at(['Judgment of 12 June 2014, Intel v Commission, T-286/09, EU:T:2014:547.', 'AG Wahl in Intel v Commission, point 54.'], 1);
@@ -1334,7 +1370,8 @@ describe('a case\'s short name after the word for one of its documents', () => {
     for (const reference of ['Contrary to the Advisory Committee’s opinion, L’Oréal and Others, paragraph 54, holds so.', 'In my opinion L’Oréal and Others, paragraph 54, settles it.', 'L’Oréal and Others, paragraph 54.',
       'A different opinion in L’Oréal and Others, paragraph 54.', 'The new legal order in L’Oréal and Others, paragraph 54.', 'They are taken in that order in L’Oréal and Others, paragraph 54.',
       'The Opinion of Advocate General Jääskinen and the judgment in L’Oréal and Others, paragraph 54.', 'Les conclusions de la Commission dans l’affaire L’Oréal and Others, point 54.',
-      'Contrary to the Advocate General, L’Oréal and Others, paragraph 54, holds so.', 'So the Advocate General. In L’Oréal and Others, paragraph 54, it is left open.', 'The clause used by Hilti AG was unlike that in L’Oréal and Others, paragraph 54.']) {
+      'Contrary to the Advocate General, L’Oréal and Others, paragraph 54, holds so.', 'So the Advocate General. In L’Oréal and Others, paragraph 54, it is left open.', 'The clause used by Hilti AG was unlike that in L’Oréal and Others, paragraph 54.',
+      'Unlike Hilti AG, L’Oréal and Others, paragraph 54, had no such clause.', 'The supplier was Hilti AG (L’Oréal and Others, paragraph 54).']) {
       assert.deepEqual(read(only(at([LOREAL, reference], 1))), ['resolved', 'judgment', '62009CJ0324', 'ECLI:EU:C:2011:474', 54], reference);
     }
   });
@@ -1383,5 +1420,508 @@ describe('the date of a decision the reviewer picks by hand', () => {
       'Judgment of 6 October 2015, Schrems v Data Protection Commissioner, C-362/14.', 'Judgment of 16 July 2020, Data Protection Commissioner v Facebook Ireland and Schrems, C-311/18.', 'Schrems, paragraph 94.',
     ]);
     assert.deepEqual(only(ambiguous).candidates?.map((candidate) => candidate.statedDate), ['2015-10-06', '2020-07-16']);
+  });
+});
+
+describe('the name a case has beside its own number', () => {
+  const opened = (matches: CitationMatch[]) => matches.map((citation) => [citation.value, citation.celex ?? citation.caseNumber, citation.pinpoint?.paragraphs]);
+
+  test('is not another case of that name, behind the number of a Commission decision', () => {
+    // Baker McKenzie on the 2024 draft guidelines cites the decision and the judgments on it, and "Case
+    // COMP/C-3/39.391 EFIM, paragraph 16" opened the Court's as well, at a paragraph of the decision.
+    const efim = 'Judgment of 19 September 2013, EFIM v Commission, Case C-56/12 P, ECLI:EU:C:2013:575, paragraph 12.';
+    for (const reference of ['Case COMP/C-3/39.391 EFIM, paragraph 16.', 'Case COMP/C-3/39.391, EFIM, paragraph 16.', 'Case COMP/C-3/39.391: ‘EFIM’, paragraph 16.', 'Case COMP/C-3/39.391 – EFIM, paragraph 16.', 'Case COMP/C-3/39.391 Complaint EFIM, paragraph 16.']) {
+      assert.deepEqual(opened(at([efim, reference], 1)), [['COMP/C-3/39.391', 'AT.39391', [16]]], reference);
+    }
+    assert.deepEqual(opened(at([efim, 'Case AT.39391 EFIM, paragraph 16, and EFIM, paragraph 12.'], 1)), [['AT.39391', undefined, [16]], ['EFIM', '62012CJ0056', [12]]]);
+    // Nor is either party of a merger: "COMP/M.2125, HypoVereinsbank/Bank Austria" in the Austrian banks decision.
+    const banks = 'Judgment of 30 May 2006, Bank Austria v Commission, T-198/03, EU:T:2006:136, paragraph 40.';
+    assert.deepEqual(opened(at([banks, 'Case COMP/M.2125, HypoVereinsbank/Bank Austria, paragraph 21.'], 1)), [['COMP/M.2125', undefined, [21]]]);
+    // A name that is not directly behind it, and one with both parties, which no decision has.
+    for (const reference of ['Case COMP/C-3/39.391, upheld in EFIM, paragraph 12.', 'Case COMP/C-3/39.391 and EFIM, paragraph 12.', 'Case COMP/C-3/39.391. EFIM, paragraph 12, upheld it.', 'Case COMP/C-3/39.391 Ink Cartridges. EFIM, paragraph 12, upheld it.', 'Case COMP/C-3/39.391 Ink Cartridges and EFIM, paragraph 12.', 'Case COMP/C-3/39.391, EFIM v Commission, paragraph 12.']) {
+      assert.deepEqual(opened(at([efim, reference], 1)).at(-1)?.slice(1), ['62012CJ0056', [12]], reference);
+    }
+  });
+
+  test('nor between the number of a judgment and its own ECLI', () => {
+    // Halbach's reply to the same consultation repeats its footnotes in German, where the parties are
+    // not read, and defines "Intel" as the judgment of 2017.
+    const defined = 'CJEU, C-413/14 P, Intel Corp v Commission, EU:C:2017:632 (Intel), § 134.';
+    for (const reference of ['EuGH, C-240/22 P, Kommission gegen Intel, ECLI:EU:C:2024:915, § 343.', 'EuGH, C-240/22 P, Urteil vom 24. Oktober 2024, Kommission gegen Intel, ECLI:EU:C:2024:915, § 343.', 'Case C-240/22 P, Intel, ECLI:EU:C:2024:915, para. 343.']) {
+      assert.deepEqual(opened(at([defined, reference], 1)), [['ECLI:EU:C:2024:915', '62022CJ0240', [343]]], reference);
+    }
+    // Nor with the passage written before the ECLI, as the Commission does once for Covestro.
+    for (const reference of ['Case C-240/22 P, Intel, para. 343, ECLI:EU:C:2024:915.', 'Joined Cases C-240/22 P and C-241/22 P, Intel, para. 343, ECLI:EU:C:2024:915.']) {
+      assert.deepEqual(opened(at([defined, reference], 1)).map(([value, celex]) => [value, celex]), [['ECLI:EU:C:2024:915', '62022CJ0240']], reference);
+    }
+    // A name with a passage or a footnote of its own, further on in the sentence, is a reference of its own.
+    for (const reference of ['In Case C-240/22 P the Court applied Intel, para. 138, to the rebates (ECLI:EU:C:2024:915, para. 181).', 'In Case C-240/22 P the Court applied Intel (n 1) to the rebates (ECLI:EU:C:2024:915, para. 181).',
+      'Case C-240/22 P, ECLI:EU:C:2024:915, and Intel, para. 138.']) {
+      assert.ok(opened(at([defined, reference], 1)).some(([value, celex]) => value === 'Intel' && celex === '62014CJ0413'), reference);
+    }
+    // And where the number is the judgment's that the name stands for, it can be the ECLI that is wrong.
+    assert.deepEqual(opened(at([defined, 'Case C-413/14 P, Intel, ECLI:EU:C:2024:915, para. 138.'], 1)).map(([value]) => value), ['Intel', 'ECLI:EU:C:2024:915']);
+  });
+
+  test('while a number that stands alone can be the mistake, and the name what is right', () => {
+    // Weck's reply to the consultation, on Servizio Elettrico Nazionale, which is C-377/20; and the Commission's Intel decision.
+    const sen = 'ECJ, Judgment of 12.05.2022, C-377/20 – SEN, ECLI:EU:C:2022:379, para. 77.';
+    assert.deepEqual(opened(at([sen, 'Case C-377/22 – SEN, paras 77-78.'], 1)), [['C-377/22', '62022CJ0377', [77, 78]], ['SEN', '62020CJ0377', [77, 78]]]);
+    const roche = 'Case 85/76 Hoffmann-La Roche v Commission [1979] ECR 461, paragraph 91.';
+    assert.deepEqual(opened(at([roche, 'Case 86/76 Hoffmann-La Roche, paragraph 71.'], 1)), [['C-86/76', '61976CJ0086', [71]], ['Hoffmann-La Roche', '61976CJ0085', [71]]]);
+  });
+});
+
+describe('a case cited back by the number of its footnote: "Intel (n 5), para 54"', () => {
+  const INTEL = 'Judgment of 6 September 2017, Intel v Commission, C-413/14 P, EU:C:2017:632, paragraphs 138 and 139.';
+  const INTEL_GC = 'Judgment of 12 June 2014, Intel v Commission, T-286/09, EU:T:2014:547, paragraph 76.';
+  const AKZO = 'Judgment of 3 July 1991, AKZO v Commission, C-62/86, EU:C:1991:286, paragraph 60.';
+  const read = (citation: CitationMatch) => [citation.status, citation.celex, citation.pinpoint?.paragraphs, citation.citedIn];
+  const opened = (matches: CitationMatch[]) => matches.filter((citation) => citation.status === 'resolved').map((citation) => citation.value);
+
+  test('is that case, at the paragraph the reference gives', () => {
+    for (const reference of ['Intel (n 1), para 54.', 'Intel (n 1) para 54.', 'Intel (n. 1) para. 54.', 'Intel (fn 1), para 54.', 'Intel (fn. 1), paragraph 54.', 'Intel (note 1), para 54.',
+      'Intel (footnote 1), para 54.', 'Intel (see footnote 1), paragraph 54.', 'Intel (n 1 above), para 54.', 'Intel (cited in n 1), para 54.', 'Intel [n 1], para 54.', 'Intel (n 1) at para 54.',
+      'Intel (n 1, para 54).', 'Intel, n 1, para 54.', 'Intel, n. 1, para. 54.', 'Intel, fn 1, para 54.', 'Intel v Commission (n 1), para 54.', 'See Intel (n 1), para 54; see also Lianos (n 3) 12.',
+      'Intel (op cit n 1) para 54.', 'Intel (op. cit., n 1), para 54.', '“Intel” (n 1), para 54.', '‘Intel’ (n 1), para 54.', '« Intel » (n 1), para 54.']) {
+      assert.deepEqual(read(only(at([INTEL, 'Commentary.', reference], 2))), ['resolved', '62014CJ0413', [54], { footnote: 1, agrees: true }], reference);
+    }
+    // Akman, Fumagalli and Motta on the 2024 draft guidelines, who cite so throughout.
+    const sen = 'Case C-377/20 Servizio Elettrico Nazionale SpA and others v Autorità Garante della Concorrenza e del Mercato and others ECLI:EU:C:2022:379, para. 61.';
+    assert.deepEqual(read(only(at([sen, 'See, e.g., Servizio Elettrico Nazionale (n 1) paras 44-47, 59, 64, 73, 85.'], 1))),
+      ['resolved', '62020CJ0377', [44, 45, 46, 47, 59, 64, 73, 85], { footnote: 1, agrees: true }]);
+  });
+
+  test('in French too', () => {
+    const intel = 'Arrêt du 6 septembre 2017, Intel/Commission, C-413/14 P, EU:C:2017:632, points 138 et 139.';
+    for (const reference of ['Arrêt Intel (note 1), point 54.', 'Intel/Commission (voir note 1), point 54.', 'Intel (v. note 1), point 54.', 'Intel (note de bas de page 1), point 54.', 'Intel (précité, note 1), point 54.', 'Intel, précité (note 1), point 54.', 'Intel (préc. note 1), point 54.']) {
+      assert.deepEqual(read(only(at([intel, reference], 1))), ['resolved', '62014CJ0413', [54], { footnote: 1, agrees: true }], reference);
+    }
+  });
+
+  test('and not at the paragraph footnote 5 gives, which "(supra n 5), para 54" opened', () => {
+    for (const reference of ['Intel (supra n 1), para 54.', 'Intel (above n 1), para 54.', 'Intel (supra, note 1) para 54.']) {
+      assert.deepEqual(read(only(at([INTEL, reference], 1))), ['resolved', '62014CJ0413', [54], { footnote: 1, agrees: true }], reference);
+    }
+  });
+
+  test('reads a paragraph in square brackets, and no other bare number', () => {
+    // "Unilever (n 34) [52]", in the same reply, is paragraph 52, which its footnote 34 cites too.
+    for (const [reference, paragraphs] of [['Intel (n 1) [54].', [54]], ['Intel (n 1), [54]-[56].', [54, 55, 56]], ['Intel (n 1) at [54] and [60].', [54, 60]], ['Intel (n 1) [54–55].', [54, 55]]] as const) {
+      assert.deepEqual(read(only(at([INTEL, reference], 1))).slice(0, 3), ['resolved', '62014CJ0413', paragraphs], reference);
+    }
+    // A page of the report, which the reviewer is told was not read; or nothing at all.
+    for (const reference of ['Intel (n 1) 54.', 'Intel (n 1), 54-55.', 'Intel (n 1) at 54.', 'Intel (n 1) p. 54.', 'Intel (n 1) [2017] ECR 632.']) {
+      assert.deepEqual(read(only(at([INTEL, reference], 1))), ['resolved', '62014CJ0413', undefined, { footnote: 1, agrees: true, unreadPinpoint: true }], reference);
+    }
+    for (const reference of ['Intel (n 1).', 'Intel (n 1) and the literature, paragraph 12 of which is wrong.']) {
+      assert.deepEqual(read(only(at([INTEL, reference], 1))), ['resolved', '62014CJ0413', undefined, { footnote: 1, agrees: true }], reference);
+    }
+  });
+
+  test('takes the document of the case that the words before it name', () => {
+    // The Commission's French beef decision: "opinion of Advocate-General Tesauro in Oude Luttikhuis (see footnote 184)".
+    const opinion = only(at([INTEL, 'Opinion of Advocate General Wahl in Intel (n 1), point 54.'], 1));
+    assert.deepEqual([...read(opinion), opinion.documentType], ['resolved', '62014CC0413', [54], { footnote: 1, agrees: true }, 'opinion']);
+    const defined = 'Case C-413/14 P Intel v Commission, EU:C:2017:632 (‘Intel’).';
+    const wahl = 'Opinion of Advocate General Wahl in Intel v Commission, C-413/14 P, EU:C:2016:788, point 73.';
+    assert.deepEqual(read(only(at([defined, wahl, 'Opinion of Advocate General Wahl in Intel (n 2), point 54.'], 2))), ['resolved', '62014CC0413', [54], { footnote: 2, agrees: true }]);
+    assert.deepEqual(read(only(at([defined, wahl, 'Intel (n 1), para 54.'], 2))), ['resolved', '62014CJ0413', [54], { footnote: 1, agrees: true }]);
+  });
+
+  test('is the Opinion or the judgment where only an Advocate General is named, for the number says no more than which case', () => {
+    // Footnote 1 cites the judgment, as the footnote that cites a case in full mostly does, and "AG
+    // Wahl in Intel (n 1), point 54" opened it at a point 54 of its own. Without the number both are offered.
+    const asked = (found: CitationMatch) => [found.status, found.otherDocument, found.candidates?.map((candidate) => candidate.celex), found.pinpoint?.paragraphs, found.citedIn];
+    const both = ['62014CC0413', '62014CJ0413'];
+    for (const reference of ['AG Wahl in Intel (n 1), point 54.', 'As Advocate General Wahl explained in Intel (n 1), point 54.', 'So, per AG Wahl in Intel (n 1), point 54.', 'The Advocate General in Intel (n 1), point 54.',
+      'Advocate General Wahl in Intel v Commission (n 1), para 54.', 'AG Wahl in Intel, cited in footnote 1, point 54.', 'AG Wahl in Intel, supra note 1, point 54.', 'The Court followed AG Wahl in Intel (n 1), para 54.',
+      'AG Wahl, Intel (n 1), point 54.', 'So said AG Wahl (Intel (n 1), point 54).', 'L’avocat général Wahl dans l’affaire Intel (note 1), point 54.']) {
+      assert.deepEqual(asked(only(at([INTEL, AKZO, reference], 2))), ['unresolved_ambiguous', 'opinion', both, [54], { footnote: 1, agrees: true }], reference);
+    }
+    const bronner = 'Case C-7/97, Oscar Bronner v Mediaprint, EU:C:1998:569, paragraph 41.';
+    assert.deepEqual(asked(only(at([bronner, 'AG Jacobs in Bronner (n 1), point 57.'], 1))), ['unresolved_ambiguous', 'opinion', ['61997CC0007', '61997CJ0007'], [57], { footnote: 1, agrees: true }]);
+    // Of two cases of the name, it is a document of the one the footnote cites.
+    const appeal = 'Judgment of 24 October 2024, Commission v Intel, C-240/22 P, EU:C:2024:915, paragraph 181.';
+    assert.deepEqual(asked(only(at([INTEL, appeal, 'AG Wahl in Intel (n 1), point 54.'], 2))), ['unresolved_ambiguous', 'opinion', both, [54], { footnote: 1, agrees: true }]);
+    assert.deepEqual(asked(only(at([INTEL, appeal, 'AG Medina in Intel (n 2), point 54.'], 2)))[2], ['62022CC0240', '62022CJ0240']);
+    // Unless the numbers in the document lead elsewhere, or this one does.
+    assert.deepEqual(asked(at([INTEL, appeal, AKZO, 'AG Wahl in Intel (n 1), point 54; AKZO (n 2), para 71.'], 3)[0]),
+      ['unresolved_ambiguous', 'opinion', [...both, '62022CC0240', '62022CJ0240'], [54], { footnote: 1, agrees: true, doubt: 'numbers' }]);
+    assert.deepEqual(asked(only(at([INTEL, AKZO, 'AG Wahl in Intel (n 2), point 54.'], 2))), ['unresolved_ambiguous', 'opinion', both, [54], { footnote: 2, agrees: false }]);
+  });
+
+  test('and is the Opinion where the footnote named cites that and not the judgment', () => {
+    const wahl = 'Opinion of Advocate General Wahl in Intel v Commission, C-413/14 P, EU:C:2016:788, point 73.';
+    const defined = 'Case C-413/14 P Intel v Commission, EU:C:2017:632 (‘Intel’).';
+    for (const judgment of [INTEL, defined]) {
+      for (const reference of ['AG Wahl in Intel (n 2), point 54.', 'AG Wahl in Intel, cited in footnote 2, point 54.', 'AG Wahl, Intel (n 2), point 54.']) {
+        assert.deepEqual(read(only(at([judgment, wahl, reference], 2))), ['resolved', '62014CC0413', [54], { footnote: 2, agrees: true }], reference);
+      }
+      assert.deepEqual(only(at([judgment, wahl, 'AG Wahl in Intel (n 1), point 54.'], 2)).candidates?.map((candidate) => candidate.celex), ['62014CC0413', '62014CJ0413']);
+      // "The judgment in Intel (n 2)" is not a number to correct: footnote 2 is the first to cite that case.
+      assert.deepEqual(read(only(at([judgment, wahl, 'The judgment in Intel (n 2), para 54.'], 2))), ['resolved', '62014CJ0413', [54], { footnote: 2, agrees: true }]);
+    }
+  });
+
+  test('is the document of the case that footnote cites, where another case of the name has one cited', () => {
+    const wahl = 'Opinion of Advocate General Wahl in Intel v Commission, C-413/14 P, EU:C:2016:788, point 73.';
+    const appeal = 'Judgment of 24 October 2024, Commission v Intel, C-240/22 P, EU:C:2024:915, paragraph 181.';
+    const medina = 'Opinion of Advocate General Medina in Commission v Intel, C-240/22 P, point 50.';
+    // Wahl's Opinion was opened, in the other Intel, and the number was what the pane doubted.
+    assert.deepEqual(read(only(at([INTEL, wahl, appeal, 'Opinion of Advocate General Medina in Intel (n 3), point 54.'], 3))), ['resolved', '62022CC0240', [54], { footnote: 3, agrees: true }]);
+    assert.deepEqual(read(only(at([INTEL, wahl, appeal, 'Opinion of Advocate General Wahl in Intel (n 1), point 54.'], 3))), ['resolved', '62014CC0413', [54], { footnote: 1, agrees: true }]);
+    assert.deepEqual(read(only(at([INTEL, medina, 'The judgment in Intel (n 2), para 54.'], 2))), ['resolved', '62022CJ0240', [54], { footnote: 2, agrees: true }]);
+    // Not by numbers that lead elsewhere in the document, nor by one that does.
+    const [asked] = at([INTEL, wahl, appeal, AKZO, 'Opinion of Advocate General Medina in Intel (n 3), point 54; AKZO (n 2), para 71.'], 4);
+    assert.deepEqual([asked.status, asked.candidates?.map((candidate) => candidate.celex), asked.citedIn], ['unresolved_ambiguous', ['62014CC0413', '62022CC0240'], { footnote: 3, agrees: true, doubt: 'numbers' }]);
+    assert.deepEqual(read(only(at([INTEL, wahl, appeal, AKZO, 'Opinion of Advocate General Wahl in Intel (n 4), point 54.'], 4))), ['resolved', '62014CC0413', [54], { footnote: 4, agrees: false }]);
+  });
+
+  test('or that the words after it name, which is where UK practice puts an Advocate General', () => {
+    for (const reference of ['Intel (n 1), Opinion of AG Wahl, para 54.', 'Intel (n 1), Opinion of Advocate General Wahl, point 54.', 'Intel (n 1) (Opinion of AG Wahl), para 54.', 'Intel (n 1), AG Wahl, para 54.',
+      'Intel (n 1), AG Opinion, para 54.', 'Intel, n 1, Opinion of AG Wahl, para 54.', 'Intel, cited in footnote 1, Opinion of AG Wahl, para 54.', 'Intel (n 1), para 54 (AG Wahl).', 'Intel (n 1), para 54 of the Opinion of AG Wahl.',
+      'Intel (n 1) [54] (AG Wahl).', 'Intel (n 1), Opinion of AG Wahl [54].', 'Intel (n 1), Opinion of AG Wahl at [54].', 'Intel (n 1), para 54, per AG Wahl.', 'Intel (n 1), para 54 per Advocate General Wahl; see also below.']) {
+      const opinion = only(at([INTEL, reference], 1));
+      assert.deepEqual([...read(opinion), opinion.documentType], ['resolved', '62014CC0413', [54], { footnote: 1, agrees: true }, 'opinion'], reference);
+    }
+    for (const reference of ['Intel (n 1), para 54, contrary to the Opinion of AG Wahl.', 'Intel (n 1), para 54, and AG Wahl in that case, para 73.', 'Intel (n 1), para 54 (AG Wahl had proposed otherwise).',
+      'Intel (n 1), para 54, per AG Wahl’s reading of it.']) {
+      assert.deepEqual(read(at([INTEL, reference], 1)[0]), ['resolved', '62014CJ0413', [54], { footnote: 1, agrees: true }], reference);
+    }
+    // Names of more than one word, and of a lower-case one.
+    for (const name of ['Campos Sánchez-Bordona', 'van Gerven', 'VerLoren van Themaat', 'Saugmandsgaard Øe']) {
+      assert.equal(only(at([INTEL, `Intel (n 1), Opinion of AG ${name}, para 54.`], 1)).celex, '62014CC0413', name);
+    }
+    // An Advocate General the sentence goes on to speak of, who may have written in another case, and an Opinion it says something of.
+    const defined = 'Case C-413/14 P Intel v Commission, EU:C:2017:632 (‘Intel’).';
+    for (const sentence of ['Unlike in Intel, AG Kokott, in her Opinion in Post Danmark II, took another view.', 'Unlike in Intel (n 1), AG Kokott, in her Opinion in Post Danmark II, took another view.',
+      'In Intel (n 1), the Opinion of AG Wahl has been followed.', 'In Intel (n 1), the Opinion of AG Wahl was not followed.', 'Intel (n 1), Opinion of the Advisory Committee, para 54.']) {
+      assert.equal(at([defined, sentence], 1)[0].celex, '62014CJ0413', sentence);
+    }
+  });
+
+  test('is found by any word of its name, where the footnote named cites that case', () => {
+    const bronner = 'Case C-7/97 Oscar Bronner GmbH & Co KG v Mediaprint Zeitungs- und Zeitschriftenverlag GmbH & Co KG and others ECLI:EU:C:1998:569.';
+    for (const [reference, paragraphs] of [['Bronner (n 1), para 41.', [41]], ['See Bronner (n 1).', undefined], ['Bronner v Mediaprint (n 1) para 41.', [41]]] as const) {
+      const found = only(at([bronner, reference], 1));
+      assert.deepEqual([...read(found), found.resolutionMethod], ['resolved', '61997CJ0007', paragraphs, { footnote: 1, agrees: true }, 'numbered_footnote'], reference);
+    }
+    assert.equal(only(at([bronner, 'Opinion of Advocate General Jacobs in Bronner (n 1), point 54.'], 1)).celex, '61997CC0007');
+    // By another number the name is not enough, and no paragraph is needed to say so: Akman's footnote 43 is only "Bronner (n 44)".
+    for (const reference of ['Bronner (n 2), para 41.', 'Bronner (n 2).']) {
+      const asked = only(at([bronner, AKZO, reference], 2));
+      assert.deepEqual([asked.status === 'resolved', asked.celex, asked.citedIn], [false, undefined, { footnote: 2, agrees: false }], reference);
+    }
+    // The same parties the other way round are another case.
+    const germany = 'Case C-240/90 Germany v Commission, EU:C:1992:408, paragraph 5.';
+    assert.equal(only(at([germany, 'Germany v Commission (n 1), para 6.'], 1)).celex, '61990CJ0240');
+    for (const notes of [[germany, 'Commission v Germany (n 1), para 6.'], [bronner, 'Mediaprint v Bronner (n 1), para 41.']]) {
+      assert.deepEqual([only(at(notes, 1)).status, only(at(notes, 1)).celex], ['unresolved_not_found', undefined], notes[1]);
+    }
+    // A paper by someone of that name.
+    assert.deepEqual(at([bronner, 'Bronner, ‘Essential facilities’ (2001) 22 ECLR 1.', 'Bronner (n 2) 4.'], 2), []);
+    // Two cases of that name, and in the second document a number that no longer holds.
+    const another = 'Case C-100/99 Maria Bronner v Commission, EU:C:2001:1, paragraph 3.';
+    assert.equal(only(at([bronner, another, 'Bronner (n 2), para 4.'], 2)).celex, '61999CJ0100');
+    const [asked] = at([bronner, another, AKZO, 'Bronner (n 2), para 4; AKZO (n 1), para 71.'], 3);
+    assert.deepEqual([asked.status, asked.candidates?.map((candidate) => candidate.celex)], ['unresolved_ambiguous', ['61997CJ0007', '61999CJ0100']]);
+  });
+
+  test('is what a later Ibid. means', () => {
+    assert.deepEqual(at([INTEL, AKZO, 'Intel (n 1), para 54.', 'Ibid., para 55.'], 3).map((found) => [found.celex, found.pinpoint?.paragraphs]), [['62014CJ0413', [55]]]);
+  });
+
+  test('is settled by the number where two cases have the name', () => {
+    const settled = at([INTEL, INTEL_GC, 'Intel (n 2), para 54; Intel (n 1), para 55.'], 2);
+    assert.deepEqual(settled.map((found) => [found.celex, found.pinpoint?.paragraphs, found.resolutionMethod]), [['62009TJ0286', [54], 'numbered_footnote'], ['62014CJ0413', [55], 'numbered_footnote']]);
+  });
+
+  test('and is a question where the number settles nothing, which says what the number was', () => {
+    const asked = (notes: string[], index: number) => { const found = only(at(notes, index)); return [found.status, found.candidates?.length, found.citedIn]; };
+    assert.deepEqual(asked([INTEL, INTEL_GC, AKZO, 'Intel (n 3), para 54.'], 3), ['unresolved_ambiguous', 2, { footnote: 3, agrees: false }]);
+    assert.deepEqual(asked([`${INTEL} ${INTEL_GC}`, 'Intel (n 1), para 54.'], 1), ['unresolved_ambiguous', 2, { footnote: 1, agrees: true }]);
+  });
+
+  test('and a shorter one where the footnote cites some of the cases it can be', () => {
+    const appeal = 'Judgment of 24 October 2024, Commission v Intel, C-240/22 P, EU:C:2024:915, paragraph 181.';
+    const asked = (notes: string[]) => { const [found] = at(notes, notes.length - 1); return [found.status, found.candidates?.map((candidate) => candidate.celex), found.citedIn]; };
+    assert.deepEqual(asked([`${INTEL} ${INTEL_GC}`, appeal, 'Intel (n 1), para 54.']), ['unresolved_ambiguous', ['62014CJ0413', '62009TJ0286'], { footnote: 1, agrees: true }]);
+    assert.deepEqual(asked([`${INTEL} ${INTEL_GC}`, appeal, AKZO, 'Intel (n 1), para 54; AKZO (n 2), para 71.']), ['unresolved_ambiguous', ['62014CJ0413', '62009TJ0286', '62022CJ0240'], { footnote: 1, agrees: true, doubt: 'numbers' }]);
+  });
+
+  test('is a reference of its own in a footnote that cites a case of that name in full as well', () => {
+    // Taken for the full citation's own name, it is dropped, or reported as one footnote 1 does not cite.
+    const appeal = 'Judgment of 24 October 2024, Commission v Intel, C-240/22 P, EU:C:2024:915, paragraph 181.';
+    const inFull = 'Case C-240/22 P, Commission v Intel, EU:C:2024:915, paragraph 181';
+    const again = 'Case C-413/14 P, Intel v Commission, EU:C:2017:632, paragraph 138';
+    const short = (note: string) => { const found = at([INTEL, appeal, note], 2); assert.equal(found.length, 2, note); return found.find((citation) => citation.citedIn)!; };
+    for (const name of ['Intel', 'Intel v Commission']) {
+      for (const note of [`${inFull}; ${name} (n 1), para 54.`, `${name} (n 1), para 54; ${inFull}.`, `${again}; ${name} (n 1), para 54.`, `${name} (n 1), para 54, and ${again}.`]) {
+        assert.deepEqual(read(short(note)), ['resolved', '62014CJ0413', [54], { footnote: 1, agrees: true }], note);
+      }
+    }
+    for (const name of ['Intel', 'Commission v Intel']) assert.deepEqual(read(short(`${inFull}; ${name} (n 2), para 54.`)), ['resolved', '62022CJ0240', [54], { footnote: 2, agrees: true }], name);
+    for (const note of [`${again}; AG Wahl in Intel (n 1), point 54.`, `AG Wahl in Intel (n 1), point 54; ${inFull}.`]) {
+      assert.deepEqual(short(note).candidates?.map((candidate) => candidate.celex), ['62014CC0413', '62014CJ0413'], note);
+      assert.deepEqual(short(note).citedIn, { footnote: 1, agrees: true }, note);
+    }
+    // Beside its own identifier it is that citation, once.
+    for (const note of ['Intel (n 1), EU:C:2017:632, para 54.', 'Intel (n 1), Case C-413/14 P, EU:C:2017:632, para 54.', 'Case C-413/14 P, Intel (n 1), EU:C:2017:632, para 54.', 'Case C-413/14 P, Intel v Commission (n 1), EU:C:2017:632, para 54.']) {
+      const found = only(at([INTEL, appeal, note], 2));
+      assert.deepEqual([found.status, found.celex, found.pinpoint?.paragraphs], ['resolved', '62014CJ0413', [54]], note);
+    }
+  });
+
+  test('but not by a footnote that is a question itself, though its number is right', () => {
+    const appeal = 'Judgment of 24 October 2024, Commission v Intel, C-240/22 P, EU:C:2024:915, paragraph 181.';
+    const wahl = 'AG Wahl in Intel (n 1), point 54.';
+    const asked = (notes: string[]) => { const [found] = at(notes, notes.length - 1); return [found.status, found.candidates?.map((candidate) => candidate.celex), found.citedIn]; };
+    for (const question of ['Intel, para 54.', wahl]) {
+      assert.deepEqual(asked([INTEL, INTEL_GC, appeal, question, 'Intel (n 4), para 55.']), ['unresolved_ambiguous', ['62014CJ0413', '62009TJ0286', '62022CJ0240'], { footnote: 4, agrees: true }], question);
+    }
+    assert.deepEqual(asked([INTEL, appeal, wahl, 'AG Wahl in Intel (n 3), point 55.']), ['unresolved_ambiguous', ['62014CC0413', '62014CJ0413', '62022CC0240', '62022CJ0240'], { footnote: 3, agrees: true }]);
+    assert.deepEqual(read(only(at([INTEL, AKZO, wahl, 'Intel (n 3), para 55.'], 3))), ['resolved', '62014CJ0413', [55], { footnote: 3, agrees: true }]);
+    // Nor where it cites the other case outright, beside the question; but that question is of no other case.
+    const full = { appeal: 'Case C-240/22 P, Commission v Intel, EU:C:2024:915, paragraph 181.', intel: 'Case C-413/14 P, Intel v Commission, EU:C:2017:632, paragraph 138.' };
+    const both = ['62014CJ0413', '62022CJ0240'];
+    for (const [name, celexes] of [['Intel', both], ['Opinion of Advocate General Wahl in Intel', ['62014CC0413', '62022CC0240']]] as const) {
+      assert.deepEqual(asked([INTEL, appeal, `AG Wahl in Intel (n 1), point 54; ${full.appeal}`, `${name} (n 3), para 55.`]), ['unresolved_ambiguous', celexes, { footnote: 3, agrees: true }], name);
+    }
+    assert.deepEqual(read(only(at([INTEL, appeal, `AG Wahl in Intel (n 1), point 54; ${full.intel}`, 'Intel (n 3), para 55.'], 3))), ['resolved', '62014CJ0413', [55], { footnote: 3, agrees: true }]);
+    // The one Opinion cited by that name is in the other case, and was opened as the one footnote 4 has.
+    const medina = 'Opinion of Advocate General Medina in Case C-240/22 P, Commission v Intel, point 10.';
+    assert.equal(only(at([INTEL, appeal, medina, 'Opinion of the Advocate General in Intel, point 11.'], 3)).celex, '62022CC0240');
+    assert.deepEqual(asked([INTEL, appeal, medina, wahl, 'Opinion of AG Wahl in Intel (n 4), point 55.']), ['unresolved_ambiguous', ['62022CC0240', '62014CC0413'], { footnote: 4, agrees: true }]);
+    // Least of all by what Ibid proposed there: neither Akzo Nobel is cited in this document.
+    assert.equal(only(at([INTEL, 'Akzo Nobel, para. 40.'], 1)).candidates?.length, 2);
+    for (const reference of ['Akcros (n 2), para 41.', 'Akzo Nobel (n 2), para 41.']) assert.notEqual(only(at([INTEL, 'Akzo Nobel, para. 40.', reference], 2)).status, 'resolved', reference);
+  });
+
+  test('says so where the number is of a footnote that does not cite the case', () => {
+    assert.deepEqual(read(only(at([INTEL, AKZO, 'Intel (n 2), para 54.'], 2))), ['resolved', '62014CJ0413', [54], { footnote: 2, agrees: false }]);
+    // Its own number and a later one: a conversion that numbers the notes afresh leaves both. What a
+    // later footnote cites has not been read, so it is not said to cite something else.
+    for (const number of [2, 9]) assert.deepEqual(only(at([INTEL, `Intel (n ${number}), para 54.`], 1)).citedIn, { footnote: number, agrees: false, notAbove: true });
+  });
+
+  test('chooses between two cases only while the numbers in the document hold', () => {
+    // Converted from PDF, most of the replies number their notes afresh: "European Superleague Company
+    // (n 9)" is cited in full in Word's footnote 8. There the number is another footnote's, and the
+    // other Intel can be in it.
+    const drifted = [INTEL_GC, INTEL, AKZO, 'AKZO (n 4), para 71.', 'Intel (n 2), para 54.'];
+    assert.deepEqual(read(only(at(drifted, 3))), ['resolved', '61986CJ0062', [71], { footnote: 4, agrees: false, notAbove: true }]);
+    const undecided = (notes: string[], index: number) => { const [found] = at(notes, index); return [found.status, found.celex, found.candidates?.length, found.citedIn]; };
+    assert.deepEqual(undecided(drifted, 4), ['unresolved_ambiguous', undefined, 2, { footnote: 2, agrees: true, doubt: 'numbers' }]);
+    // The number that shows it can come after the choice: a footnote added at the top of a draft moves them all.
+    const moved = [INTEL_GC, INTEL, 'Intel (n 2), para 54.', AKZO, 'AKZO (n 3), para 71.'];
+    assert.deepEqual(undecided(moved, 2), ['unresolved_ambiguous', undefined, 2, { footnote: 2, agrees: true, doubt: 'numbers' }]);
+    assert.deepEqual(read(only(at([...moved.slice(0, 4), 'AKZO (n 4), para 71.'], 2))), ['resolved', '62014CJ0413', [54], { footnote: 2, agrees: true }]);
+    // A paper shows it as well as a case: Colangelo's reply cites back thirty of them, and one case.
+    const paper = 'Pinar Akman, ‘Competition Policy in a Globalized, Digitalized Economy’ (2019) 12.';
+    const papers = (reference: string) => at([INTEL_GC, INTEL, paper, `Intel (n 2), para 54. ${reference}`], 3).find((found) => found.value === 'Intel')?.status;
+    for (const reference of ['See Akman (n 2) 5.', 'Akman, n 1, 5.', 'Although Akman (n 1) disagrees.', 'Akman (n 4) 5.', 'Akman (n 80) 5.']) assert.equal(papers(reference), 'unresolved_ambiguous', reference);
+    // Not a title, which is given in other words than the footnote's.
+    for (const reference of ['See Akman (n 3) 5.', 'Although Akman (n 3) disagrees.', 'Guidance Paper (n 3) 5.', 'See (n 1).', 'European Commission (n 3) 20.', 'Akman (n 0) 5.']) assert.equal(papers(reference), 'resolved', reference);
+  });
+
+  test('is a question where the footnote cites another case by the name the document defines', () => {
+    const [found] = at([INTEL_GC, 'Case C-413/14 P Intel v Commission, EU:C:2017:632 (‘Intel’).', 'Intel (n 1), para 54.'], 2);
+    assert.deepEqual([found.status, found.candidates?.map((candidate) => candidate.celex), found.citedIn],
+      ['unresolved_ambiguous', ['62014CJ0413', '62009TJ0286'], { footnote: 1, agrees: true, doubt: 'definition' }]);
+    assert.equal(only(at([INTEL_GC, 'Case C-413/14 P Intel v Commission, EU:C:2017:632 (‘Intel’).', 'Intel (n 2), para 54.'], 2)).celex, '62014CJ0413');
+  });
+
+  test('opens no judgment for a paper, a set of guidelines or a page number', () => {
+    // From the same reply, and from Colangelo's on the technology transfer rules.
+    const guidelines = 'European Commission, Communication from the Commission, “Guidelines on the application of Article 102 of the Treaty on the Functioning of the European Union to abusive exclusionary conduct by dominant undertakings” 2024 (Draft Guidelines) (hereafter DGs) para. 8.';
+    const quoted = guidelines.replace('(hereafter DGs)', '(‘DGs’)');
+    const cases = 'Case C-170/13, Huawei Technologies Co Ltd v. ZTE Corp, EU:C:2015:477; Case C-240/22 P European Commission v Intel, EU:C:2024:915.';
+    for (const reference of ['DGs (n 1) para. 51 (footnotes omitted).', 'Note that the DGs (n 1) define both (para 167).', 'DGs (n 1) at paras 57 and 144(b)(ii).', 'See DGs (n 1) fn 41 and para 57.',
+      'European Commission (n 2) 20-21 and 80; Group of Experts on Licensing and Valuation of Standard Essential Patents (n 1) 170.', 'European Commission (n 2) para. 248.',
+      'See the discussion in Akman (n 1) 429-432.', 'Guidance Paper (n 1) para. 14.', 'Guidance (n 1) para. 14.', 'See e.g. Call for Evidence (n 1), paragraph 3.', 'Guidelines on Vertical Restraints (n 1), para 14.', 'Draft Guidelines (footnote 1), paragraph 14.',
+      // The last words of a title, one of them a party's name.
+      'Akman, ‘Competition Policy in a Globalized Economy’ (n 1), para 3.', 'Akman, “Competition Policy in a Globalized Economy” (n 1), para 3.', '‘On the Road from Huawei’ (n 1), para 3.', '“On the Road from Huawei” (n 1), para 3.']) {
+      for (const first of [guidelines, quoted]) assert.deepEqual(at([first, cases, reference], 2), [], reference);
+    }
+  });
+
+  test('nor for a party\'s own paper, or the Commission\'s decision of the same name', () => {
+    const meta = 'Case C-252/21 Meta Platforms and Others v Bundeskartellamt, EU:C:2023:537, paragraph 47.';
+    const paper = 'Bundeskartellamt, ‘Case summary: Facebook, Exploitative business terms’ (2019).';
+    assert.equal(only(at([meta, paper, 'Bundeskartellamt (n 1), para 48.'], 2)).celex, '62021CJ0252');
+    for (const reference of ['Bundeskartellamt (n 2) 7.', 'Bundeskartellamt (n 2), para 7.']) assert.deepEqual(at([meta, paper, AKZO, reference], 3), [], reference);
+    // By a number that no longer holds it is the case or the paper, and the reviewer is told.
+    assert.deepEqual(read(only(at([meta, paper, AKZO, 'Bundeskartellamt (n 3), para 7.'], 3))), ['unresolved_not_found', undefined, [7], { footnote: 3, agrees: false }]);
+    const decision = 'Commission Decision of 13 May 2009, Case COMP/C-3/37.990 – Intel, recital 1000.';
+    for (const [reference, footnote] of [['Intel (n 2), para 1000.', 2], ['Intel (n 2).', 2], ['Intel (n 3), para 1000.', 3]] as const) {
+      const found = only(at([INTEL, decision, AKZO, reference], 3));
+      assert.deepEqual([found.status, found.celex, found.candidates, found.citedIn], ['unresolved_not_found', undefined, undefined, { footnote, agrees: false }], reference);
+    }
+    // A decision is a gap by its own name too, and by the whole of it: "Google Shopping", not "Shopping".
+    const shopping = only(at(['Commission Decision of 27 June 2017, Case AT.39740 – Google Search (Shopping), recital 344.', 'Google Shopping (n 1), recital 345.'], 1));
+    assert.deepEqual([shopping.value, shopping.status, shopping.citedIn], ['Google Shopping', 'unresolved_not_found', { footnote: 1, agrees: false }]);
+  });
+
+  test('nor for a case Ibid does not read, where a number that no longer holds could mean it', () => {
+    const court = 'Case T-201/04 Microsoft v Commission, EU:T:2007:289, paragraph 563.';
+    const american = 'United States v. Microsoft Corp., 253 F.3d 34 (D.C. Cir. 2001).';
+    for (const [reference, footnote] of [['Microsoft (n 2) 58-59.', 2], ['Microsoft (n 3) 58-59.', 3]] as const) {
+      const found = only(at([court, american, AKZO, reference], 3));
+      assert.deepEqual([found.status, found.celex, found.citedIn], ['unresolved_not_found', undefined, { footnote, agrees: false }], reference);
+    }
+    assert.equal(only(at([court, american, AKZO, 'Microsoft (n 1), para 563.'], 3)).celex, '62004TJ0201');
+    assert.equal(only(at([court, american, AKZO, 'Microsoft v Commission (n 3), para 563.'], 3)).celex, '62004TJ0201');
+    // A name with both parties in it is one case's, unless the footnote it names has it for another.
+    const spain = 'Case C-240/97 Spain v Commission, EU:C:1999:479, paragraph 80.';
+    assert.equal(only(at([spain, AKZO, 'Spain v Commission (n 2), para 81.'], 2)).celex, '61997CJ0240');
+    assert.equal(only(at([spain, 'Spain v Commission, a judgment of 2004 on fisheries.', 'Spain v Commission (n 2), para 81.'], 2)).status, 'unresolved_not_found');
+    // The case itself, named in passing, is no other.
+    for (const passing of ['That was the argument in Microsoft v Commission.', 'As the Commission argued in Commission v Microsoft.']) {
+      assert.deepEqual(read(only(at([court, passing, AKZO, 'Microsoft (n 3), para 563.'], 3))), ['resolved', '62004TJ0201', [563], { footnote: 3, agrees: false }], passing);
+    }
+  });
+
+  test('is not the case of one of its parties', () => {
+    // The International Bar Association on the 2024 draft guidelines: "Commission v. Intel, para. 181",
+    // which is C-240/22 P, opened the General Court's Intel v Commission at that paragraph.
+    const defined = 'Case C-413/14 P Intel v Commission, EU:C:2017:632 (‘Intel’).';
+    for (const first of [INTEL, defined]) {
+      for (const other of ['Commission v Intel', 'Commission v. Intel', 'AMD v Intel', 'Intel v AMD', 'Commission/Intel']) {
+        for (const rest of [' (n 1), para 50.', ', paragraph 50.']) {
+          const gap = only(at([first, `${other}${rest}`], 1));
+          assert.deepEqual([gap.status.startsWith('unresolved'), gap.celex, gap.pinpoint?.paragraphs], [true, undefined, [50]], `${other}${rest}`);
+        }
+      }
+      for (const same of ['Intel v Commission (n 1), para 50.', 'Intel v European Commission (n 1), para 50.', 'Intel Corp v Commission (n 1), para 50.', 'Intel v. Commission (n 1), para 50.']) {
+        assert.deepEqual(read(only(at([first, same], 1))).slice(0, 3), ['resolved', '62014CJ0413', [50]], same);
+      }
+    }
+    // Where the document cites both, each is found by its own name.
+    const second = 'Case C-240/22 P European Commission v Intel Corporation, EU:C:2024:915, paragraph 5.';
+    assert.equal(only(at([INTEL, second, 'Commission v Intel, paragraph 181.'], 2)).celex, '62022CJ0240');
+    assert.equal(only(at([INTEL, second, 'Intel v Commission, paragraph 139.'], 2)).celex, '62014CJ0413');
+    // A party can be written in short, and a case defined under a name neither party has.
+    const sen = 'Case C-377/20 Servizio Elettrico Nazionale and Others v Autorità Garante della Concorrenza e del Mercato, EU:C:2022:379 (‘SEN’).';
+    const facebook = 'Case C-252/21 Meta Platforms and Others v Bundeskartellamt, EU:C:2023:537 (‘Facebook’).';
+    for (const [first, reference, celex] of [[sen, 'SEN v AGCM, para. 50.', '62020CJ0377'], [facebook, 'Facebook v Bundeskartellamt, para. 50.', '62021CJ0252'], [defined, 'Intel v EC, para. 50.', '62014CJ0413'], [defined, 'Intel v. Comm’n, para. 50.', '62014CJ0413']]) {
+      assert.equal(only(at([first, reference], 1)).celex, celex, reference);
+    }
+    assert.deepEqual(opened(at([facebook, 'Bundeskartellamt v Facebook, para. 50.'], 1)), [], 'the Bundesgerichtshof’s');
+    // And said to be missing, by its whole name and whatever else the sentence cites.
+    for (const [reference, name] of [['Case C-413/14 P Intel v Commission, para. 138 and Commission v Intel, para. 181.', 'Commission v Intel'], ['Intel, para. 138 and Commission v. Intel, para. 181.', 'Commission v. Intel'], ['Voir Commission/Intel, point 181.', 'Commission/Intel']]) {
+      const gap = at([defined, reference], 1).at(-1)!;
+      assert.deepEqual([gap.value, gap.status, gap.pinpoint?.paragraphs], [name, 'unresolved_not_found', [181]], reference);
+    }
+    // Baker McKenzie on the 2024 draft guidelines: the Commission's decision, which opened the judgment.
+    const michelin = 'Case 322/81 Michelin v Commission, EU:C:1983:313, paragraph 57.';
+    assert.deepEqual(opened(at([michelin, 'Commission Decision of 7 October 1981 relating to a proceeding under Article 86 of the EEC Treaty (IV.29.491 - Bandengroothandel Frieschebrug BV/NV Nederlandsche Banden-Industrie Michelin), para. 45.'], 1)), []);
+    // Joined cases keep a name each, and a party's legal form can stand behind a comma.
+    const joined = 'Joined Cases C-403/08 and C-429/08 Football Association Premier League v QC Leisure and Murphy v Media Protection Services, EU:C:2011:631, paragraph 105.';
+    for (const same of ['Murphy v Media Protection Services (n 1), para 50.', 'Premier League, Ltd v QC Leisure, para. 50.', 'Premier League v QC Leisure (n 1), para 50.']) {
+      assert.equal(only(at([joined, same], 1)).celex, '62008CJ0403', same);
+    }
+    for (const other of ['QC Leisure v Murphy (n 1), para 50.', 'Media Protection Services v Murphy, para. 50.', 'Commission v Media Protection Services, para. 50.']) {
+      assert.deepEqual(opened(at([joined, other], 1)), [], other);
+    }
+    // Two names side by side are two cases.
+    for (const reference of ['Microsoft v Commission and Intel, para. 50.', 'Case C-1/10 Commission v Council and Intel v Commission, para. 50.']) {
+      assert.equal(at([INTEL, reference], 1).at(-1)!.celex, '62014CJ0413', reference);
+    }
+  });
+
+  test('nor the next one of a list, which took the name of the one before it', () => {
+    // The International Chamber of Commerce on the 2024 draft guidelines cites two so, and the Opinion
+    // in Digital Rights Ireland four. "Commission v Belgium (n 1)" opened Commission v Greece.
+    const lists: Array<[string, Array<[string, string]>]> = [
+      ['See Cases C-375/04 Commission v Luxembourg, C-376/04 Commission v Belgium and C-475/04 Commission v Greece.',
+        [['Commission v Luxembourg', '62004CJ0375'], ['Commission v Belgium', '62004CJ0376'], ['Commission v Greece', '62004CJ0475']]],
+      ['Case C-333/21 European Superleague and Case C-377/20 Servizio Elettrico Nazionale, paragraph 45.', [['European Superleague', '62021CJ0333'], ['Servizio Elettrico Nazionale', '62020CJ0377']]],
+      ['Case C-52/09, TeliaSonera, Case C-209/10, Post Danmark, and Case C-413/14 P, Intel, paragraph 5.', [['TeliaSonera', '62009CJ0052'], ['Post Danmark', '62010CJ0209'], ['Intel', '62014CJ0413']]],
+      ['Case 26/62 Van Gend en Loos and Case 6/64 Costa v ENEL.', [['Van Gend en Loos', '61962CJ0026'], ['Costa v ENEL', '61964CJ0006']]],
+      // The name first, and the number after it.
+      ['TeliaSonera v Konkurrensverket, C-52/09, Post Danmark v Konkurrencerådet, C-209/10 and Intel v Commission, C-413/14 P.',
+        [['TeliaSonera', '62009CJ0052'], ['Post Danmark', '62010CJ0209'], ['Intel', '62014CJ0413']]],
+    ];
+    for (const [list, cases] of lists) {
+      for (const [name, celex] of cases) assert.deepEqual(read(only(at([list, `${name} (n 1), para 6.`], 1))), ['resolved', celex, [6], { footnote: 1, agrees: true }], `${name} in ${list}`);
+    }
+    // Witt on the same draft, and the ICC again: the name is over where its bracket or its sentence is.
+    const names = (text: string) => at([text], 0).map((citation) => citation.caseName);
+    assert.deepEqual(names('(T-30/89 Hilti v Commission and T-83/91 Tetra Pak v Commission). The appeal in Google Android was heard.'), ['Hilti v Commission', 'Tetra Pak v Commission']);
+    assert.deepEqual(names('Case C-333/21 European Superleague and Case C-377/20 Servizio Elettrico Nazionale. 13 Draft Guidelines, paragraph 8.'), ['European Superleague', 'Servizio Elettrico Nazionale']);
+    // With no name of its own it keeps that one, as the appeal in "Case T-286/09 Intel v Commission, C-413/14 P" does.
+    assert.equal(only(at(['Case T-286/09 Intel v Commission, C-413/14 P.', 'Intel (n 1), para 6.'], 1)).candidates?.length, 2);
+  });
+
+  test('nor the one before the next, where the names of a list come first', () => {
+    // CMS on the 2024 draft guidelines, "Post Danmark, C-209/10, Unilever Italia C-680/20, and Intel 2",
+    // and BEUC's list: the judgment in Post Danmark was titled "Unilever Italia", and opened for it.
+    const lists: Array<[string, Array<[string, string]>]> = [
+      ['For example, Post Danmark, C-209/10, Unilever Italia C-680/20, and Intel 2.', [['Unilever Italia', '62010CJ0209']]],
+      ['TeliaSonera, C-52/09, Post Danmark, C-209/10, Intel, C-413/14 P.', [['Post Danmark', '62009CJ0052'], ['Intel', '62010CJ0209']]],
+      ['This follows from the judgments in Post Danmark v Konkurrencerådet, C-209/10, Intel v Commission, C-413/14 P, and others.', [['Intel', '62010CJ0209']]],
+      ['Such as Google Shopping - from Case AT.39740 to Case C-48/22 P, Google Android - from AT. 40099 to Case C-738/22 P, Apple App Store Practices (Music Streaming) - Case AT. 40437, Amazon.',
+        [['Google Android', '62022CJ0048'], ['Apple App Store Practices', '62022CJ0738']]],
+    ];
+    for (const [list, cases] of lists) {
+      for (const [name, itsNeighbour] of cases) {
+        const [back] = at([list, `${name} (n 1), para 6.`], 1);
+        assert.notEqual(back.celex, itsNeighbour, `${name} in ${list}`);
+        assert.ok(!(back.candidates ?? []).some((candidate) => candidate.celex === itsNeighbour), `${name} in ${list}`);
+      }
+    }
+    // Nor is what the sentence goes on to say: "Google" was a name for the judgment in Intel.
+    const [google] = at(['As the judgment in Intel v Commission, C-413/14 P, Google and Alphabet argued, has settled.', 'Google (n 1), para 6.'], 1);
+    assert.notEqual(google.celex, '62014CJ0413');
+    // What is no name in front of its number: "Pending" (Opinion of Advocate General Saugmandsgaard Øe in Schrems II), or a court.
+    assert.equal(only(at(['Pending Case T-738/16, La Quadrature du Net and Others v Commission (OJ 2017 C 6, p. 39).'], 0)).caseName, 'La Quadrature du Net and Others v Commission');
+    for (const court of ['CJEU', 'See CJEU', 'GC', 'EuGH', 'Court of Justice', 'Moreover']) {
+      assert.deepEqual(at([`${court}, C-52/09, TeliaSonera, para 28.`], 0).map((citation) => citation.caseName), ['TeliaSonera'], court);
+      assert.deepEqual(at([`${court}, C-52/09, TeliaSonera, C-209/10, Post Danmark, para 22.`], 0).map((citation) => citation.caseName), ['TeliaSonera', 'Post Danmark'], court);
+    }
+  });
+
+  test('is a gap the reviewer can see where nothing in the document has the name', () => {
+    const unknown = only(at([AKZO, 'See Hoffmann (n 1), para 89.'], 1));
+    assert.deepEqual([unknown.value, ...read(unknown)], ['Hoffmann', 'unresolved_not_found', undefined, [89], { footnote: 1, agrees: false }]);
+    // What the footnote says the name is comes before Ibid's own list of cases.
+    const [listed] = at(['Bundesgerichtshof, 6 May 2020, KZR 36/17 (FRAND-Einwand), on the Intel licence.', 'Intel (n 1), para 54.'], 1);
+    assert.deepEqual([listed.status, listed.candidates], ['unresolved_not_found', undefined]);
+    assert.equal(only(at([AKZO, 'Intel (n 1), para 54.'], 1)).status, 'unresolved_ambiguous');
+    // Unless it has no more than the name, and Ibid suggested the case there too.
+    const suggested = only(at(['Van Gend en Loos, para. 12.', 'Van Gend en Loos (n 1), para 14.'], 1));
+    assert.deepEqual([suggested.status, suggested.candidates?.map((candidate) => candidate.celex), suggested.citedIn], ['unconfirmed_suggestion', ['61962CJ0026'], { footnote: 1, agrees: true }]);
+  });
+
+  test('takes no number that is not a footnote of the document', () => {
+    // A State aid case, a number, and a footnote of the Opinion itself.
+    for (const reference of ['Intel, N 5/2008, para 54.', 'Intel, No 5, para 54.', 'Intel, n° 5, para 54.']) assert.deepEqual(opened(at([INTEL, reference], 1)), [], reference);
+    const place = at([INTEL, 'Opinion of Advocate General Wahl in Intel v Commission, footnote 5.'], 1);
+    assert.ok(place.every((found) => found.citedIn === undefined));
+    // Nor the number of a protocol or a question referred, written with an n.
+    for (const reference of ['Protocol n 2, para 4.', 'Question n 2, para 5.']) assert.deepEqual(at([INTEL, AKZO, reference], 2), [], reference);
+  });
+
+  test('is found by the name given in brackets after the case, with its paragraph behind it', () => {
+    // Also from that reply, which names four of its cases so.
+    const notes = [
+      'as held by the Court of Justice in Case C-413/14 P Intel Corp. v European Commission ECLI:EU:C:2017:632 (Intel I) para. 138.',
+      'See most recently Case C-240/22 P Commission v Intel Corporation Inc (Intel II) para. 179.',
+      'Intel I (n 1) para. 133. See also Intel II (n 2) paras 176, 177.',
+    ];
+    assert.deepEqual(at(notes, 2).map(read), [['resolved', '62014CJ0413', [133], { footnote: 1, agrees: true }], ['resolved', '62022CJ0240', [176, 177], { footnote: 2, agrees: true }]]);
+    // The same name defined outright later on is the drafter's word, paragraph or no paragraph.
+    const later = [...notes.slice(0, 2), 'Case C-240/22 P Commission v Intel Corporation Inc, EU:C:2024:915 (‘Intel II’).', 'This was not argued in Intel II.'];
+    assert.deepEqual(at(later, 3).map((found) => [found.status, found.celex]), [['resolved', '62022CJ0240']]);
+  });
+
+  test('is found by the name of a case the footnote speaks of, or whose name has a comma in it', () => {
+    const notes = [
+      'See also e.g., the draft guidelines, para. 69 referring to Case C-680/20 Unilever Italia Mkt. Operations Srl v Autorità Garante della Concorrenza e del Mercato ECLI:EU:C:2023:33, para. 52.',
+      'Case C-333/21 European Superleague Company, SL v Fédération internationale de football association (FIFA) and Union of European Football Associations (UEFA) ECLI:EU:C:2023:1011, paras 124 and 131.',
+      'Unilever (n 1) para. 37; European Superleague Company (n 2) para. 129.',
+    ];
+    assert.deepEqual(at(notes, 2).map(read), [['resolved', '62020CJ0680', [37], { footnote: 1, agrees: true }], ['resolved', '62021CJ0333', [129], { footnote: 2, agrees: true }]]);
   });
 });
